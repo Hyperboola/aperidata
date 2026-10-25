@@ -7,8 +7,9 @@ Per ogni post:
   - correggi le parole (numeri e grafici restano quelli calcolati dal codice) e scegli il grafico;
   - "Salva e rigenera" rifà slide e didascalia con i dati salvati insieme al post: niente ISTAT;
   - "Cambia serie" sceglie un altro indicatore o un altro dettaglio dello stesso dataset (scarica i dati nuovi);
-  - "Approva" segna il post come pronto da pubblicare, ma solo se passa i controlli: unità di misura
-    presente quando serve, niente inglese o codici ISTAT nei testi, niente numeri che non sono nei dati.
+  - "Approva" segna il post come pronto e lo toglie dalla redazione: non si blocca mai. Se hai correzioni non
+    salvate le salva prima. Gli avvisi (unità mancante, inglese o codici nei testi, numeri che non sono nei dati)
+    restano visibili come suggerimenti: l'ultima parola è tua. "Mostra anche i post già approvati" li rimette in vista.
 Ogni correzione resta nel rapporto con il testo prima e dopo. La pagina è visibile solo da questo computer.
 """
 from __future__ import annotations
@@ -61,12 +62,23 @@ log = logging.getLogger(__name__)
 
 
 # --- File dei post ----------------------------------------------------------------------------------
-def giorni_disponibili() -> list[str]:
-    return giorni_in_output()
+def post_del_giorno(giorno: str, con_approvati: bool = False) -> list[Path]:
+    """I post di un giorno ancora da rivedere. Un post approvato sparisce (con_approvati=True li mostra tutti)."""
+    tutti = sorted((cartella_giorno(giorno) / ALTRI).glob("*_rapporto.json"))
+    return tutti if con_approvati else [p for p in tutti if not _leggi(p).get("approvato")]
 
 
-def post_del_giorno(giorno: str) -> list[Path]:
-    return sorted((cartella_giorno(giorno) / ALTRI).glob("*_rapporto.json"))
+def giorni_disponibili(con_approvati: bool = False) -> list[str]:
+    """I giorni con almeno un post da rivedere."""
+    return [g for g in giorni_in_output() if post_del_giorno(g, con_approvati)]
+
+
+def _prossimo_giorno(giorno: str) -> str:
+    """Dopo un'approvazione: lo stesso giorno se ha ancora post da rivedere, altrimenti il successivo che ne ha."""
+    giorni = giorni_disponibili()
+    if giorno in giorni:
+        return giorno
+    return ([g for g in giorni if g > giorno] or giorni or [giorno])[0]
 
 
 def _leggi(path: Path) -> dict:
@@ -91,7 +103,8 @@ def numeri_sconosciuti(rap: dict, testi: dict) -> list[str]:
 
 
 def problemi_di_pubblicazione(rap: dict) -> list[str]:
-    """Cosa impedisce di approvare il post: unità mancanti, inglese o codici nei testi, numeri inventati."""
+    """Cosa conviene controllare prima di pubblicare: unità mancanti, inglese o codici nei testi, numeri non nei dati.
+    Sono suggerimenti: non impediscono mai di approvare."""
     s, testi, problemi = rap["serie"], rap["testi"], []
     con_decimali = any("," in v["testo"] for v in rap.get("menu", {}).values())
     if con_decimali and not (s.get("unita") or "").strip():
@@ -223,6 +236,15 @@ def cambia_serie(path: Path, nuovi: dict) -> None:
     log.info("Cambiata la serie di %s: %s", path.name, filtri)
 
 
+def _modificato(rap: dict, testi: dict, serie_nuova: dict, dati: dict) -> bool:
+    """Il modulo contiene correzioni che non sono ancora nel post?"""
+    stile = rap["scelte"].get("stile")
+    return (any(testi[k].strip() != rap["testi"].get(k, "").strip() for k in ETICHETTE)
+            or any(v.strip() != str(rap["serie"].get(k) or "").strip() for k, v in serie_nuova.items())
+            or dati.get("grafico", rap["scelte"]["grafico"]) != rap["scelte"]["grafico"]
+            or bool(stile and dati.get("stile", stile) != stile))
+
+
 def approva(path: Path) -> None:
     """Segna il post come pronto da pubblicare (nel rapporto e nel riepilogo)."""
     rap = _leggi(path)
@@ -249,6 +271,7 @@ nav a.qui { background: #111418; color: white; } nav a .n { color: #5A6170; } na
 .formato { font-size: 13px; color: #5A6170; margin: 4px 0 6px; }
 .slide.reel img { width: 24%; }
 .avviso { background: #FFF1EC; border-left: 4px solid #F2542D; padding: 10px 14px; margin: 8px 0; border-radius: 6px; }
+.suggerimento { background: #EEF1F4; border-left: 4px solid #A9B3C2; padding: 8px 14px; margin: 8px 0; border-radius: 6px; font-size: 14px; color: #3C4350; }
 .ok { background: #EAF6EE; border-left: 4px solid #2E8B57; padding: 10px 14px; margin: 8px 0; border-radius: 6px; }
 label { display: flex; align-items: baseline; gap: 10px; font-weight: 600; font-size: 14px; margin: 14px 0 4px; }
 label small { font-weight: 400; color: #5A6170; } small.troppo { color: #F2542D; font-weight: 600; }
@@ -275,15 +298,13 @@ def _pagina(titolo: str, corpo: str) -> str:
             f'<style>{STILE}</style></head><body>{corpo}<script>{SCRIPT}</script></body></html>')
 
 
-def _navigazione(giorno: str) -> str:
+def _navigazione(giorno: str, tutti: bool = False) -> str:
     voci = []
-    for g in giorni_disponibili():
-        posts = post_del_giorno(g)
-        fatti = sum(1 for p in posts if _leggi(p).get("approvato"))
+    for g in giorni_disponibili(tutti):
         nome = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"][date.fromisoformat(g).weekday()]
-        classe = " ".join(c for c in ("qui" if g == giorno else "", "tutti" if fatti == len(posts) else "") if c)
-        voci.append(f'<a class="{classe}" href="/?giorno={g}">{nome} {g[8:]}/{g[5:7]} '
-                    f'<span class="n">{fatti}/{len(posts)}</span></a>')
+        classe = "qui" if g == giorno else ""
+        voci.append(f'<a class="{classe}" href="/?giorno={g}{"&tutti=1" if tutti else ""}">{nome} {g[8:]}/{g[5:7]} '
+                    f'<span class="n">{len(post_del_giorno(g, tutti))}</span></a>')
     return f'<nav>{"".join(voci)}</nav>'
 
 
@@ -305,9 +326,10 @@ def filtri_leggibili(s: dict) -> str:
     return " · ".join(parti)
 
 
-def pagina(giorno: str, messaggi: dict[str, str]) -> str:
+def pagina(giorno: str, messaggi: dict[str, str], tutti: bool = False) -> str:
+    banner = messaggi.pop("_banner", "")  # la conferma dell'ultima approvazione, una volta sola
     blocchi = []
-    for path in post_del_giorno(giorno):
+    for path in post_del_giorno(giorno, tutti):
         rap = _leggi(path)
         nome = path.name.removesuffix("_rapporto.json")
         ver = int(path.stat().st_mtime)
@@ -325,7 +347,8 @@ def pagina(giorno: str, messaggi: dict[str, str]) -> str:
         slide = f'<div class="formato">Post 3:4</div><div class="slide">{slide}</div>{reel}'
         avvisi = "".join(f'<div class="avviso">⚠ {html.escape(a)}</div>' for a in rap.get("da_controllare") or [])
         if rap.get("origine") and set(rap["origine"].values()) == {"modello"}:
-            avvisi += '<div class="avviso">✍ Testi a modello: scrivili tu prima di approvare.</div>'
+            avvisi += '<div class="avviso">✍ Testi ancora a modello: rileggili prima di approvare.</div>'
+        avvisi += "".join(f'<div class="suggerimento">ℹ {html.escape(p)}</div>' for p in problemi_di_pubblicazione(rap))
         avvisi += messaggi.get(nome, "")
         campi = "".join(
             f'<label for="{nome}-{c}">{e} <small></small></label>'
@@ -353,13 +376,14 @@ def pagina(giorno: str, messaggi: dict[str, str]) -> str:
             f'<input type="hidden" name="giorno" value="{giorno}">'
             f'<label>Copertina</label><select name="stile">{stile}</select>'
             f'<label>Grafico</label><select name="grafico">{grafico}</select>{campi_serie}{campi}'
-            + ('<label class="verifica"><input type="checkbox" name="verificato" value="1" style="width:auto"> '
-               'Ho verificato gli avvisi ⚠ sui dati e il post è corretto</label>' if rap.get("da_controllare") else "")
             + '''<button name="azione" value="salva" onclick="if(this.form.dataset.invio){event.preventDefault()}else{this.form.dataset.invio=1;this.textContent='Rigenero… ci vuole circa un minuto'}">Salva e rigenera</button>'''
-            '<button class="approva" name="azione" value="approva">Approva</button>'
+            '''<button class="approva" name="azione" value="approva" onclick="if(this.form.dataset.invio){event.preventDefault()}else{this.form.dataset.invio=1;this.textContent='Approvo…'}">Approva</button>'''
             f'<a class="serie" href="{cambia}">Cambia serie…</a></form></div>')
-    corpo = "".join(blocchi) or "<p>Nessun post per questo giorno.</p>"
-    return _pagina("Redazione aperidata", f'<h1>Redazione aperi<span>data</span> · {giorno}</h1>{_navigazione(giorno)}{corpo}')
+    corpo = "".join(blocchi) or '<div class="ok">✅ Tutto approvato: non c\'è niente da rivedere.</div>'
+    link = (f'<p class="meta"><a href="/?giorno={giorno}">Nascondi i post approvati</a></p>' if tutti else
+            f'<p class="meta"><a href="/?giorno={giorno}&tutti=1">Mostra anche i post già approvati</a></p>')
+    return _pagina("Redazione aperidata",
+                   f'<h1>Redazione aperi<span>data</span> · {giorno}</h1>{_navigazione(giorno, tutti)}{banner}{corpo}{link}')
 
 
 def pagina_serie(giorno: str, file: str, errore: str = "") -> str:
@@ -426,7 +450,7 @@ def avvia(giorno: str, porta: int = PORTA) -> None:
                 return self._invia(404, b"", "text/plain")
             if url.path == "/serie":
                 return self._html(pagina_serie(q.get("giorno", giorno), q.get("file", "")))
-            self._html(pagina(Path(q.get("giorno", giorno)).name, messaggi))
+            self._html(pagina(Path(q.get("giorno", giorno)).name, messaggi, "tutti" in q))
 
         def do_POST(self):
             dati = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode(),
@@ -447,20 +471,12 @@ def avvia(giorno: str, porta: int = PORTA) -> None:
             try:
                 serie_nuova = {k: dati.get(k, "") for k in ETICHETTE_SERIE}
                 if dati.get("azione") == "approva":
-                    rap = _leggi(path)
-                    if any(testi[k].strip() != rap["testi"].get(k, "").strip() for k in ETICHETTE) \
-                            or any(v.strip() != str(rap["serie"].get(k) or "").strip() for k, v in serie_nuova.items()) \
-                            or dati.get("grafico", rap["scelte"]["grafico"]) != rap["scelte"]["grafico"]:
-                        messaggi[nome] = '<div class="avviso">Hai modifiche non salvate: premi prima "Salva e rigenera".</div>'
-                    elif rap.get("da_controllare") and not dati.get("verificato"):
-                        messaggi[nome] = ('<div class="avviso"><b>Ci sono avvisi ⚠ sui dati.</b> Verificali (per esempio '
-                                          'sul sito ISTAT), correggi il post se serve, poi spunta "Ho verificato" e approva.</div>')
-                    elif problemi := problemi_di_pubblicazione(rap):
-                        messaggi[nome] = '<div class="avviso"><b>Non ancora pubblicabile:</b><ul>' + "".join(
-                            f"<li>{html.escape(p)}</li>" for p in problemi) + "</ul></div>"
-                    else:
+                    with BLOCCO_RIGENERA:  # Approva = salva le eventuali correzioni e approva: non si blocca mai
+                        if _modificato(_leggi(path), testi, serie_nuova, dati):
+                            rigenera(path, testi, dati.get("grafico"), serie_nuova, dati.get("stile"))
                         approva(path)
-                        messaggi[nome] = '<div class="ok">✅ Post approvato.</div>'
+                    messaggi["_banner"] = f'<div class="ok">✅ Approvato: {html.escape(_leggi(path)["testi"]["domanda"])}</div>'
+                    torna = {"Location": f"/?giorno={_prossimo_giorno(g)}"}
                 else:
                     with BLOCCO_RIGENERA:
                         rigenera(path, testi, dati.get("grafico"), serie_nuova, dati.get("stile"))
@@ -485,10 +501,7 @@ def avvia(giorno: str, porta: int = PORTA) -> None:
 def primo_giorno() -> str:
     """Il primo giorno, da oggi in poi, con post ancora da approvare (altrimenti oggi)."""
     oggi = date.today().isoformat()
-    for g in giorni_disponibili():
-        if g >= oggi and any(not _leggi(p).get("approvato") for p in post_del_giorno(g)):
-            return g
-    return oggi
+    return next((g for g in giorni_disponibili() if g >= oggi), oggi)
 
 
 def main() -> None:

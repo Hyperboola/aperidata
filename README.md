@@ -39,7 +39,7 @@ Ogni giorno della settimana ha un tema (soldi, lavoro, popolazione, casa, vita q
 
 **Rispetto per l'API.** ISTAT accetta poche richieste al minuto: il client aspetta tra una richiesta e l'altra, mette tutto in cache su disco e ricorda per settimane cosa ha già scoperto di ogni dataset (quali frequenze ha, quanto è recente, quali non si lasciano raccontare).
 
-**Persona nel ciclo.** Il codice prepara, una persona decide. Il post non si approva se mancano le unità di misura, se ci sono codici ISTAT o inglese nei testi, o numeri estranei ai dati.
+**Persona nel ciclo.** Il codice prepara, una persona decide. La redazione segnala unità mancanti, codici ISTAT, inglese e numeri estranei ai dati, ma sono suggerimenti: l'ultima parola è di chi approva. Un post approvato sparisce dalla redazione.
 
 ## Come è organizzato
 
