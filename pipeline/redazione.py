@@ -51,7 +51,8 @@ NOMI_STILI = {"numero_scuro": "Numero · sfondo scuro", "grafico_chiaro": "Grafi
               "numero_arancio": "Numero · sfondo arancione", "numero_chiaro": "Numero · sfondo chiaro",
               "grafico_scuro": "Grafico · sfondo scuro"}
 NOMI_GRAFICI = {"colonne": "Colonne", "linea": "Linea", "area": "Area", "barre": "Barre (classifica)",
-                "ciambella": "Ciambella (parti di un totale)", "linee": "Più linee", "indice": "Linee in indice (base 100)",
+                "ciambella": "Ciambella (parti di un totale)", "mappa": "Mappa dell'Italia (regioni)",
+                "prima_dopo": "Prima e dopo (due periodi)", "linee": "Più linee", "indice": "Linee in indice (base 100)",
                 "variazioni": "Barre delle variazioni"}
 # parole inglesi e sigle che non devono finire in un post
 INGLESE = (" the ", " of ", " and ", "house", "price", "household", "population", "characteristic", "employment",
@@ -174,7 +175,15 @@ def rigenera(path: Path, testi_nuovi: dict, grafico: str | None = None, serie_nu
         scelte["grafico"] = grafico
     if stile in STILI:
         scelte["stile"] = stile
-    nuovo = _ricostruisci(path, s, df, nomi, {"scelte": scelte, "testi": testi})
+    testi_toccati = any(testi.get(k) != vecchio["testi"].get(k) for k in ETICHETTE)
+    if scelte["grafico"] != vecchio["scelte"]["grafico"] and not testi_toccati:
+        # nessun testo scritto a mano: cambiando grafico cambia anche la storia (es. «prima e dopo» racconta il
+        # cambiamento, la classifica racconta chi è primo)
+        imposto = {"scelte": {k: v for k, v in scelte.items() if k in ("grafico", "stile")}}
+    else:
+        imposto = {"scelte": scelte, "testi": testi}
+    nuovo = _ricostruisci(path, s, df, nomi, imposto)
+    testi, scelte = nuovo["testi"], nuovo["scelte"]  # quelli veri, per le correzioni e lo storico
     correzioni = [{"campo": k, "prima": vecchio["testi"].get(k, ""), "dopo": testi[k]}
                   for k in ETICHETTE if testi.get(k) != vecchio["testi"].get(k)]
     if scelte["grafico"] != vecchio["scelte"]["grafico"]:

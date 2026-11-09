@@ -13,6 +13,7 @@ import time
 from datetime import date
 
 from pipeline.categorie import candidati
+from pipeline.mappa import e_regione
 from pipeline.periodi import Periodo
 import pandas as pd
 
@@ -136,8 +137,9 @@ def _segna_lento(memoria: dict, flow: str) -> None:
     MEMORIA.write_text(json.dumps(memoria, indent=1))
 
 
-def filtri_ricognizione(codici, frequenza: str) -> dict:
-    """Per controllare la freschezza basta poco: se c'è un territorio, l'Italia con le sue macro-aree.
+def filtri_ricognizione(codici, frequenza: str, regioni: bool = False) -> dict:
+    """Per controllare la freschezza basta poco: se c'è un territorio, l'Italia con le sue macro-aree
+    (e, con regioni=True, anche le regioni: serve per la mappa, che altrimenti non potrebbe mai uscire).
     Così anche i dataset per comune rispondono in pochi secondi. Niente filtro sulla frequenza:
     con una sola richiesta si sa se il dataset ha dati freschi annuali, trimestrali e mensili, e la
     risposta (in cache) serve a tutte le fasce. Le serie della frequenza giusta le sceglie serie_fresche."""
@@ -147,7 +149,8 @@ def filtri_ricognizione(codici, frequenza: str) -> dict:
     if territorio:
         righe = codici[codici["dimension"] == territorio]
         aree = [c for c, n in zip(righe["code"], righe["name"])
-                if c.upper() == "IT" or (len(c) == 3 and c.upper().startswith("IT")) or _ripartizione(n)]
+                if c.upper() == "IT" or (len(c) == 3 and c.upper().startswith("IT")) or _ripartizione(n)
+                or (regioni and ((len(c) == 4 and c.upper().startswith("IT")) or e_regione(n)))]
         if aree:
             filtri[territorio] = aree
     return filtri
@@ -255,18 +258,30 @@ def ambito(flow: str, titolo: str) -> list[str]:
     return trovati
 
 
+def aree_adatte(filtri: dict, variabile: str | None, forzatura: dict | None) -> bool:
+    """Il confronto ha un numero di aree adatto? Serve per le prove: la mappa vuole le 20 regioni (aree_minime),
+    la ciambella al massimo 6 aree (aree_massime). Senza queste richieste, qualunque numero va bene."""
+    n = len([c for c in filtri.get(variabile, []) if c.upper() not in ("IT", "ITALIA")]) if variabile else 0
+    return (forzatura or {}).get("aree_minime", 0) <= n <= (forzatura or {}).get("aree_massime", 99)
+
+
 def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
-           istat: Istat | None = None, serie_usate: set[str] | None = None) -> dict:
+           istat: Istat | None = None, serie_usate: set[str] | None = None,
+           forzatura: dict | None = None, solo_confronto: bool = False) -> dict:
     """La serie del giorno per un sottotema e una fascia di frequenza, scelta con regole.
 
     Dataset: il più aggiornato tra quelli non tecnici con serie fresche. Serie: il totale per ogni
     dimensione, l'indicatore più vicino al titolo del dataset; per i sottotemi che in calendario
-    chiedono un confronto per territorio, le macro-aree d'Italia. Testi: a modello, da rivedere.
+    chiedono un confronto per territorio, le macro-aree d'Italia o le regioni. Testi: a modello, da rivedere.
+
+    forzatura: preferenze del giorno che prevalgono su quelle del calendario (storia, per, dettaglio).
+    solo_confronto: salta i dataset senza dettaglio territoriale, invece di ripiegare su una serie nazionale.
     """
     from pipeline.calendario import preferenze
 
     istat = istat or Istat()
-    soglia, memoria, pref = cal["freschezza"][frequenza], _memoria(), preferenze(cal, sottotema)
+    soglia, memoria = cal["freschezza"][frequenza], _memoria()
+    pref = {**preferenze(cal, sottotema), **(forzatura or {})}
     scadenza = time.monotonic() + MINUTI_SCELTA * 60
     c = candidati(sottotema, cal, istat)
     c = c[~c["dataset"].isin(esclusi) & ~c["dataset"].map(lambda f: _noto_vecchio(memoria, f, frequenza, soglia))]
@@ -290,7 +305,7 @@ def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
         log.info("%s/%s: controllo %s (%s/%s) · %s", sottotema, frequenza, flow, n, len(c), _taglia(str(riga.titolo), 60))
         try:
             codici, meta = istat.struttura(flow)
-            filtri_r = filtri_ricognizione(codici, frequenza)
+            filtri_r = filtri_ricognizione(codici, frequenza, regioni=pref.get("dettaglio") == "regioni")
             if giu and not istat.serie_in_cache(flow, filtri_r, MEMORIA_GIORNI):
                 continue  # ISTAT è giù e di questo non abbiamo l'elenco salvato: inutile aspettare un altro timeout
             serie = istat.serie_disponibili(flow, filtri_r, max_giorni=MEMORIA_GIORNI)
@@ -331,6 +346,8 @@ def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
         if scelta is None:  # tutte le serie fresche di questo dataset sono già state pubblicate
             continue
         filtri, variabile, nomi_scelti = scelta
+        if (solo_confronto and not variabile) or not aree_adatte(filtri, variabile, forzatura):
+            continue  # questo dataset non ha il dettaglio territoriale che serve
         soggetto, unita = _soggetto_unita(codici, filtri, titolo)
         breve = soggetto
         if len(soggetto) > 55 and ": " in soggetto:
@@ -345,7 +362,7 @@ def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
             breve = soggetto.split(" (", 1)[0]
         parte = [PAROLE_GRUPPI.get(p.lower(), p) for p in nomi_scelti.get("parte", []) if p and p.lower() not in soggetto.lower()]
         parte += [a for a in ambito(flow, f"{riga.percorso} {titolo}") if a not in soggetto.lower()]
-        testo_parte = ", ".join(x[:1].lower() + x[1:] if x[1:2].islower() else x for x in parte)
+        testo_parte = ", ".join(_in_parte(x) for x in parte)
         if parte:
             soggetto = f"{soggetto} ({testo_parte})"
         luogo = "Italia" if variabile else nomi_scelti.get("territorio", "Italia")
@@ -373,7 +390,7 @@ def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
         return {
             "id": f"{flow}|{slug_filtri(filtri)}", "sottotema": sottotema, "frequenza": frequenza, "flow": flow,
             "filtri": filtri, "tipo_storia": "confronto" if variabile else "serie", "variabile": variabile,
-            "grafico": pref.get("grafico"), "nomi": {}, "altri": [],
+            "grafico": pref.get("grafico"), "grafico_fisso": bool(pref.get("grafico_fisso")), "nomi": {}, "altri": [],
             "occhiello": f"{NOMI_SOTTOTEMI.get(sottotema, _taglia(categoria, 24))} · {luogo}",
             "soggetto": soggetto, "unita": unita, "decimali": None,
             "breve": None if Sogg.lower() == soggetto.lower() else Sogg[:1].lower() + Sogg[1:],  # per chiusura e note
@@ -402,6 +419,16 @@ def _alternativa(fresche, codici, frequenza: str, titolo: str, pref: dict, flow:
         if scelta and f"{flow}|{slug_filtri(scelta[0])}" not in usate:
             return scelta
     return None
+
+
+LUOGHI = {"italia", "nord", "nord-ovest", "nord-est", "centro", "sud", "isole", "mezzogiorno"}
+
+
+def _in_parte(x: str) -> str:
+    """«Donne» → «donne», ma i nomi di luogo (Italia, Lombardia, Nord-ovest) restano con la maiuscola."""
+    if e_regione(x) or x.lower() in LUOGHI:
+        return x
+    return x[:1].lower() + x[1:] if x[1:2].islower() else x
 
 
 def scegli_codici(fresche, codici, frequenza: str, titolo: str, pref: dict, forza: dict | None = None):
@@ -458,7 +485,9 @@ def scegli_codici(fresche, codici, frequenza: str, titolo: str, pref: dict, forz
         regioni = [c for c in regioni if not _ripartizione(nome_di(c))]  # "ITFG" Mezzogiorno non è una regione
         # o una suddivisione completa dell'Italia o niente: una classifica parziale direbbe il falso
         # (es. Nord-ovest, Nord-est e Centro senza il Mezzogiorno: il Centro risulterebbe "primo")
-        aree = _suddivisione_completa(presenti, nome_di) or (regioni if 20 <= len(regioni) <= 21 else [])
+        macro, per_regione = _suddivisione_completa(presenti, nome_di), (regioni if 20 <= len(regioni) <= 21 else [])
+        # di solito le macro-aree; con dettaglio = "regioni" (per la mappa) prima le regioni, se ci sono
+        aree = (per_regione or macro) if pref.get("dettaglio") == "regioni" else (macro or per_regione)
         if len(aree) >= 2:
             filtri[variabile.upper()] = italia[:1] + aree
         else:  # niente dettaglio territoriale: si torna a una serie per l'Italia

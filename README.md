@@ -21,6 +21,50 @@ Ogni giorno della settimana ha un tema (soldi, lavoro, popolazione, casa, vita q
 5. **disegna** le slide in HTML/CSS con Chromium: JPEG 4:5 per il feed, 9:16 per reel e stories, e un **video MP4** in cui il grafico si costruisce periodo dopo periodo;
 6. apre una **redazione** nel browser, in locale, dove rivedi i testi, cambi il grafico o la serie e approvi il post.
 
+## I grafici
+
+Ogni post sceglie il grafico più adatto ai suoi dati, e il programma li fa **alternare** perché la pagina non sembri sempre la stessa.
+
+![Mappa dell'Italia, prima e dopo, ciambella](docs/esempio-grafici.jpg)
+
+| Storia | Grafici | Quando |
+| --- | --- | --- |
+| **Serie nel tempo** | colonne, linea, area | un fenomeno su più anni o mesi |
+| **Confronto tra aree** | **mappa dell'Italia**, **prima e dopo**, barre in classifica, **ciambella** | le regioni o le macro-aree nell'ultimo periodo |
+
+- La **mappa** segue il linguaggio delle barre: la regione evidenziata (di solito la prima) è l'arancione pieno, le altre sfumano in un grigio-blu, più scuro dove il valore è più alto. Serve il nome di tutte e 20: se ne manca una, niente mappa (una cartina con un buco direbbe il falso).
+- **Prima e dopo** (da 3 a 8 aree) mostra per ogni area due barre che partono dallo stesso zero, il primo e l'ultimo periodo, con i due numeri e la variazione: si legge da sinistra a destra come ogni barra. Quando è questo il grafico **cambia anche la storia**: la copertina mostra il cambiamento più forte, e i testi dicono se si cresce o si cala ("Il calo più forte: Nord-ovest"), non chi è primo in classifica.
+- La **ciambella** compare solo se le parti sommano al totale, e sono al massimo 6.
+- Tutti i grafici funzionano su sfondo chiaro e scuro, in tre formati: post 4:5, verticale 9:16 e **video animato**. Nel video, le classifiche lunghe mostrano le 5 prime e le 5 ultime righe, perché le altre non si leggerebbero.
+
+**Provare un grafico dal vivo.** Per vedere subito la mappa o la ciambella, senza aspettare che la rotazione le scelga:
+
+```bash
+python -m pipeline.run --settimana --dal AAAA-MM-GG --giorni 1 --prova mappa --sottotema occupazione
+python -m pipeline.run --settimana --dal AAAA-MM-GG --giorni 1 --prova ciambella --sottotema stranieri
+```
+
+Il programma cerca, nel sottotema indicato, un dataset che permetta quel grafico (la mappa vuole tutte e 20 le regioni, la ciambella parti che sommano al totale) e ne fa un post, anche in un giorno senza tema come il sabato. Se non lo trova, non fa niente.
+
+**I grafici ruotano, come i colori.** Ogni post usa il grafico che segue l'ultimo nel giro, e il calendario decide quale giro:
+
+```toml
+rotazione_grafici = ["linea", "mappa", "colonne", "ciambella", "area", "prima_dopo"]   # una lista vuota la spegne
+```
+
+Quando tocca alla mappa, il programma cerca, tra i sottotemi del giorno, un dataset con tutte e 20 le regioni; per la ciambella conteggi che sommano al totale, per il prima e dopo da 3 a 8 aree. Se in 12 minuti non ne trova uno adatto, quel giorno sceglie liberamente (così un post esce comunque) e il giorno dopo riprova. Dopo due tentativi falliti di fila passa al grafico successivo. I grafici sono sei e i post cinque a settimana, quindi il giro si sposta di uno ogni settimana: un giorno non ha sempre lo stesso grafico (con cinque grafici e cinque giorni, il lunedì sarebbe sempre la mappa). Nel `storico.json` ogni post ricorda quale grafico era in turno e quale è riuscito. Rifacendo giorni passati, la rotazione (anche quella delle copertine) guarda solo i post precedenti a quella data.
+
+**Provare un grafico dal vivo**, senza aspettare il suo turno:
+
+```bash
+python -m pipeline.run --settimana --dal AAAA-MM-GG --giorni 1 --prova mappa --sottotema occupazione
+python -m pipeline.run --settimana --dal AAAA-MM-GG --giorni 1 --prova ciambella --sottotema stranieri
+```
+
+Cerca, nel sottotema indicato, un dataset che permetta quel grafico e ne fa un post, anche in un giorno senza tema come il sabato. Se non lo trova, non fa niente.
+
+**La varietà è una regola, non un caso.** Quando la rotazione è spenta, dopo una serie il programma cerca un confronto tra territori, e dopo un confronto una serie; nei confronti alterna le regioni (che permettono la mappa) e le macro-aree; e i grafici dei confronti seguono un giro (mappa, ciambella, prima e dopo, barre), saltando quelli non adatti ai dati.
+
 ## Perché è fatto così
 
 **Niente AI, di proposito.** Un post sui dati vale quanto è vero. Qui ogni cifra viene calcolata dal codice e i testi sono composti da modelli: non c'è niente che possa "allucinare". La redazione controlla poi che nei testi, anche quelli riscritti a mano, non compaia **nessun numero che non sia nei dati**.
@@ -106,4 +150,5 @@ Un video uscì fermo dopo un "Salva e rigenera". Il file aveva **due blocchi `mo
 - **Codice**: licenza MIT (vedi `LICENSE`).
 - **Dati**: ISTAT, licenza [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). La fonte e la licenza sono scritte in ogni slide e in ogni didascalia.
 - **Font**: SIL Open Font License.
+- **Confini delle regioni** (la mappa): ISTAT, CC BY 4.0, ridistribuiti da [openpolis/geojson-italy](https://github.com/openpolis/geojson-italy) e semplificati con `scripts/prepara_mappa.py`.
 - **Nome e logo "aperidata"**: non sono coperti dalla licenza del codice.

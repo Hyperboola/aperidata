@@ -5,6 +5,8 @@
     python -m pipeline.run --settimana --settimane 2      # le prossime due settimane
     python -m pipeline.run --settimana --dal 2026-10-12   # 7 giorni da una data precisa
     python -m pipeline.run --settimana --rifai            # rifà anche i giorni già preparati
+    python -m pipeline.run --settimana --dal 2026-11-07 --giorni 1 --prova mappa --sottotema occupazione
+                                                          # un post di prova con la mappa, solo per quel giorno
     python -m pipeline.run --giorno lunedi                # come se fosse lunedì
 
 Ogni giorno ha un tema; i sottotemi ruotano (tocca a quello usato meno di recente) e le fasce di frequenza
@@ -53,6 +55,33 @@ class NonPubblicabile(Exception):
     """Oggi questa serie non va pubblicata (dato vecchio, nessun dato nuovo, serie non raccontabile)."""
 
 
+class GraficoNonAdatto(NonPubblicabile):
+    """Per una prova: con questi dati non si può disegnare il grafico richiesto. Il dataset resta buono per il resto."""
+
+
+# Come si cerca un post con un certo grafico: che storia, quale dettaglio territoriale, quante aree servono.
+# Il grafico è «fisso»: se i dati non lo permettono si cambia dataset, non grafico.
+_CONFRONTO = {"storia": "confronto", "per": "territorio", "grafico_fisso": True}
+FORZATURE = {
+    "linea": {"storia": "serie", "grafico": "linea", "grafico_fisso": True},
+    "colonne": {"storia": "serie", "grafico": "colonne", "grafico_fisso": True},
+    "area": {"storia": "serie", "grafico": "area", "grafico_fisso": True},
+    "mappa": {**_CONFRONTO, "dettaglio": "regioni", "grafico": "mappa", "aree_minime": 20},
+    "ciambella": {**_CONFRONTO, "dettaglio": "aree", "grafico": "ciambella", "aree_minime": 2, "aree_massime": 6},
+    "prima_dopo": {**_CONFRONTO, "dettaglio": "aree", "grafico": "prima_dopo", "aree_minime": 3, "aree_massime": 8},
+    "barre": {**_CONFRONTO, "dettaglio": "aree", "grafico": "barre", "aree_minime": 2},
+}
+# La rotazione dei grafici, come quella dei colori: ogni post usa il grafico che segue l'ultimo. Si cambia nel calendario
+# (rotazione_grafici = [...]; una lista vuota la spegne). Sei grafici e cinque post a settimana: il giro si sposta di
+# uno ogni settimana, quindi un giorno non ha sempre lo stesso grafico (con cinque e cinque, sì).
+ROTAZIONE_PREDEFINITA = ("linea", "mappa", "colonne", "ciambella", "area", "prima_dopo")
+MINUTI_RICERCA_GRAFICO = 12         # oltre, per quel giorno si smette di cercare il grafico in turno e si sceglie liberamente
+GRAFICO_PROVA: str | None = None    # --prova: il grafico che si vuole vedere
+SOTTOTEMA_PROVA: str | None = None  # --sottotema: da dove cercarlo (altrimenti quelli del giorno)
+GRAFICO_RICHIESTO: str | None = None  # il grafico che il post di adesso deve avere (prova o rotazione)
+GRAFICO_DEL_GIORNO: str | None = None  # il grafico in turno oggi: si scrive nello storico, anche se non si è trovato
+
+
 # --- Storico -------------------------------------------------------------------------------------
 def _storico() -> list[dict]:
     return json.loads(STORICO.read_text()) if STORICO.exists() else []
@@ -68,13 +97,54 @@ def _ultima(chiave: str, valore: str, storico: list[dict]) -> dict | None:
     return max(voci, key=lambda v: v["data"]) if voci else None
 
 
-def stili_precedenti(storico: list[dict]) -> dict:
+def _prima_di(storico: list[dict], data: str | None) -> list[dict]:
+    """I post precedenti a una data. Serve quando si rifanno giorni passati: «l'ultimo post» di un post di inizio mese
+    non è quello di fine mese (altrimenti tutti i post rifatti prendono lo stesso stile di copertina e lo stesso grafico)."""
+    return storico if data is None else [v for v in storico if v["data"] < data]
+
+
+def stili_precedenti(storico: list[dict], prima_di: str | None = None) -> dict:
     """L'ultimo stile di copertina usato e il grafico dell'ultima copertina con grafico (per non ripeterli)."""
+    storico = _prima_di(storico, prima_di)
     con_stile = sorted((v for v in storico if v.get("stile")), key=lambda v: v["data"])
     col_grafico = [v for v in con_stile if v["stile"].startswith("grafico")]
     # i primi post (prima delle copertine a rotazione) erano tutti "numero su sfondo scuro"
+    confronti = sorted((v for v in storico if v.get("tipo_storia") == "confronto"), key=lambda v: v["data"])
     return {"stile": con_stile[-1]["stile"] if con_stile else ("numero_scuro" if storico else None),
-            "grafico_copertina": col_grafico[-1]["grafico"] if col_grafico else None}
+            "grafico_copertina": col_grafico[-1]["grafico"] if col_grafico else None,
+            "grafico_confronto": confronti[-1]["grafico"] if confronti else None}
+
+
+def grafico_del_giorno(storico: list[dict], rotazione: list[str] | tuple[str, ...], prima_di: str | None = None) -> str:
+    """Il grafico a cui tocca: quello che segue, nella rotazione, l'ultimo che si è riusciti a fare. Se l'ultimo
+    tentativo è fallito (nessun dataset adatto) si riprova, ma non più di due volte di fila: poi si passa oltre."""
+    ordinati = sorted(_prima_di(storico, prima_di), key=lambda v: v["data"])
+    ultimo = next((v for v in reversed(ordinati) if v.get("rotazione") in rotazione or v.get("grafico") in rotazione), None)
+    if ultimo is None:
+        return rotazione[0]
+    atteso = ultimo.get("rotazione") or ultimo["grafico"]
+    if atteso not in rotazione:
+        return rotazione[0]
+    seguente = rotazione[(list(rotazione).index(atteso) + 1) % len(rotazione)]
+    if ultimo["grafico"] == atteso:
+        return seguente
+    falliti = 0
+    for v in reversed(ordinati):
+        if v.get("rotazione") != atteso or v["grafico"] == atteso:
+            break
+        falliti += 1
+    return seguente if falliti >= 2 else atteso
+
+
+def preferenza_del_giorno(storico: list[dict], prima_di: str | None = None) -> dict:
+    """Varietà: dopo una serie si cerca un confronto per territorio, dopo un confronto una serie. Nei confronti,
+    le regioni (che permettono la mappa) e le macro-aree (ciambella, barre) si alternano."""
+    ordinati = sorted(_prima_di(storico, prima_di), key=lambda v: v["data"])
+    if not ordinati or ordinati[-1].get("tipo_storia") == "confronto":
+        return {"storia": "serie"}
+    confronti = [v for v in ordinati if v.get("tipo_storia") == "confronto"]
+    dettaglio = "aree" if confronti and confronti[-1].get("grafico") == "mappa" else "regioni"
+    return {"storia": "confronto", "per": "territorio", "dettaglio": dettaglio}
 
 
 # --- Una serie → un carosello -------------------------------------------------------------------
@@ -124,7 +194,10 @@ def esegui(s: dict, cal: dict, storico: list[dict] | None = None) -> tuple[list[
             raise NonPubblicabile("nessun dato nuovo dall'ultima volta")
 
     slides, testo_ig, rapporto = costruisci_carosello(s, df, cal["finestra"][s["frequenza"]], nomi=nomi,
-                                                      stili_precedenti=stili_precedenti(storico or []))
+                                                      stili_precedenti=stili_precedenti(storico or [], QUANDO.isoformat()))
+    if GRAFICO_RICHIESTO and rapporto["scelte"]["grafico"] != GRAFICO_RICHIESTO:  # prima di disegnare: non si spreca un minuto
+        raise GraficoNonAdatto(f"con questi dati non si può fare «{GRAFICO_RICHIESTO}» "
+                               f"(grafici adatti: {', '.join(rapporto['grafici_ammessi'])})")
     out = cartella_giorno(QUANDO)
     altri = out / ALTRI
     altri.mkdir(parents=True, exist_ok=True)
@@ -149,7 +222,7 @@ def esegui(s: dict, cal: dict, storico: list[dict] | None = None) -> tuple[list[
             "ultimo_valore": rapporto.get("ultimo_valore"), "copertina": scelte["copertina"],
             "numero": rapporto["menu"][scelte["copertina"]]["copertina"],
             "domanda": rapporto["testi"]["domanda"], "titolo": rapporto["testi"]["titolo_grafico"],
-            "da_controllare": rapporto.get("da_controllare") or []}
+            "da_controllare": rapporto.get("da_controllare") or [], "rotazione": GRAFICO_DEL_GIORNO}
     if voce["da_controllare"]:
         log.warning("⚠ %s da controllare prima di pubblicare: %s", nome, "; ".join(voce["da_controllare"]))
     return paths + [altri / f"{nome}_didascalia.txt", altri / f"{nome}_rapporto.json"], voce
@@ -188,7 +261,10 @@ def pulizia() -> None:
 
 
 def giornata(cal: dict, giorno: str) -> list[Path]:
+    global GRAFICO_RICHIESTO, GRAFICO_DEL_GIORNO
     pulizia()
+    if SOTTOTEMA_PROVA:  # una prova cerca nel sottotema indicato, in qualunque giorno (anche il sabato)
+        giorno = cal["giorno_di"][SOTTOTEMA_PROVA]
     g = cal["giorni"].get(giorno, {})
     if not g.get("tema"):
         log.info("%s: giorno di pausa", giorno)
@@ -205,23 +281,46 @@ def giornata(cal: dict, giorno: str) -> list[Path]:
 
     sottotemi = [s for s, cod in g.get("sottotemi", {}).items() if cod]
     ordine = sorted(sottotemi, key=lambda s: (uso.get(s, ""), sottotemi.index(s)))
+    if SOTTOTEMA_PROVA:
+        ordine = [SOTTOTEMA_PROVA]
     log.info("Sottotema del giorno: %s", ordine[0] if ordine else "-")
     creati, pubblicati, usate = [], [], set()
-    # Prima il sottotema a cui tocca, in ogni fascia; solo se non ha niente di pubblicabile si passa al
-    # successivo. Ogni post: sottotema e fascia diversi.
-    for sott in ordine:
-        if len(pubblicati) >= quanti:
-            break
-        rimaste = [f for f in fasce if f not in usate]
-        for slot in rimaste:
-            # la fascia preferita ha pochi tentativi: se lì non c'è, si passa subito alla successiva, che riusa
-            # quello che si è appena letto. L'ultima fascia ha tutti i giri.
-            giri = TENTATIVI_ESPLORAZIONE if slot == rimaste[-1] else 2
-            if _esplora(sott, slot, cal, storico, creati, pubblicati, giri=giri):
-                usate.add(slot)
+
+    def cerca(tentativi, scadenza=None) -> None:
+        """Prima il sottotema a cui tocca, in ogni fascia; solo se non ha niente di pubblicabile si passa al
+        successivo. Ogni post: sottotema e fascia diversi. `tentativi` dà le preferenze da provare, in ordine."""
+        for sott in ordine:
+            if len(pubblicati) >= quanti or (scadenza and time.monotonic() > scadenza):
                 break
-        else:
-            log.info("%s: niente di pubblicabile in nessuna fascia, provo il sottotema successivo", sott)
+            rimaste = [f for f in fasce if f not in usate]
+            for slot in rimaste:
+                # la fascia preferita ha pochi tentativi: se lì non c'è, si passa subito alla successiva, che riusa
+                # quello che si è appena letto. L'ultima fascia ha tutti i giri.
+                giri = TENTATIVI_ESPLORAZIONE if slot == rimaste[-1] else 2
+                if any(_esplora(sott, slot, cal, storico, creati, pubblicati, giri=giri, forzatura=f) for f in tentativi()):
+                    usate.add(slot)
+                    break
+            else:
+                log.info("%s: niente di pubblicabile in nessuna fascia, provo il sottotema successivo", sott)
+
+    rotazione = cal.get("rotazione_grafici", ROTAZIONE_PREDEFINITA)
+    GRAFICO_DEL_GIORNO = None if GRAFICO_PROVA or not rotazione else grafico_del_giorno(storico, rotazione, QUANDO.isoformat())
+    richiesto = GRAFICO_PROVA or GRAFICO_DEL_GIORNO
+    if richiesto:  # prima fase: il grafico in turno (o quello della prova), cercando in tutti i sottotemi del giorno
+        log.info("Grafico di oggi: %s (%s)", richiesto, "prova" if GRAFICO_PROVA else "in rotazione")
+        GRAFICO_RICHIESTO = richiesto
+        try:
+            cerca(lambda: [FORZATURE[richiesto]], None if GRAFICO_PROVA else time.monotonic() + MINUTI_RICERCA_GRAFICO * 60)
+        finally:
+            GRAFICO_RICHIESTO = GRAFICO_PROVA
+    if not pubblicati and not GRAFICO_PROVA:  # seconda fase: scelta libera, così un post esce comunque
+        if GRAFICO_DEL_GIORNO:
+            log.info("Niente di adatto a «%s» oggi: scelgo liberamente, e ci riprovo domani", GRAFICO_DEL_GIORNO)
+
+        def libera():
+            preferita = preferenza_del_giorno(storico, QUANDO.isoformat())
+            return [preferita, {"storia": "serie"}] if preferita["storia"] == "confronto" else [preferita]
+        cerca(libera)
     if len(pubblicati) < quanti:
         log.warning("%s: pubblicati %s post su %s", g["tema"], len(pubblicati), quanti)
     if pubblicati:
@@ -232,6 +331,9 @@ def giornata(cal: dict, giorno: str) -> list[Path]:
 def _pubblica(s: dict, cal: dict, storico: list[dict], creati: list, pubblicati: list) -> bool:
     try:
         paths, voce = esegui(s, cal, storico=storico)
+    except GraficoNonAdatto as exc:  # non è colpa del dataset: non lo si segna come scartato
+        log.info("%s/%s: salto %s, %s", s["sottotema"], s["frequenza"], s["id"], exc)
+        return False
     except NonPubblicabile as exc:
         log.info("%s/%s: salto %s, %s", s["sottotema"], s["frequenza"], s["id"], exc)
         segna_scartato(s["flow"])
@@ -249,7 +351,7 @@ def _pubblica(s: dict, cal: dict, storico: list[dict], creati: list, pubblicati:
 
 
 def _esplora(sott: str, slot: str, cal: dict, storico: list[dict], creati: list, pubblicati: list,
-             giri: int = TENTATIVI_ESPLORAZIONE) -> bool:
+             giri: int = TENTATIVI_ESPLORAZIONE, forzatura: dict | None = None) -> bool:
     """Prima i dataset mai usati; poi le serie mai pubblicate dei dataset già usati; per ultime le serie già
     pubblicate, fuori dalla pausa e solo se c'è un dato nuovo."""
     global _istat_giu
@@ -277,7 +379,8 @@ def _esplora(sott: str, slot: str, cal: dict, storico: list[dict], creati: list,
                 log.warning("%s/%s: superati %s minuti, salto la fascia", sott, slot, MINUTI_PER_FASCIA)
                 return False
             try:
-                s = scegli(sott, slot, cal, esclusi=provati, serie_usate=serie_usate)
+                s = scegli(sott, slot, cal, esclusi=provati, serie_usate=serie_usate, forzatura=forzatura,
+                           solo_confronto=bool(forzatura and forzatura.get("storia") == "confronto"))
             except DatasetEsauriti:
                 break  # tutti usati: si passa al giro successivo
             except SerieNonValida as exc:  # quel dataset non va: se ne prova un altro
@@ -359,19 +462,29 @@ def main() -> None:
     parser.add_argument("--dal", help="con --settimana: primo giorno, AAAA-MM-GG")
     parser.add_argument("--rifai", action="store_true", help="con --settimana: rifà anche i giorni già preparati "
                         "(di solito si saltano, per non avere post doppi)")
+    parser.add_argument("--giorni", type=int, help="con --settimana: quanti giorni preparare (di solito 7)")
+    parser.add_argument("--prova", choices=sorted(FORZATURE), help="prova un grafico dal vivo: cerca un dataset che lo "
+                        "permetta e fa un post con quello (se non lo trova, non fa niente)")
+    parser.add_argument("--sottotema", help="con --prova: da quale sottotema cercare (es. occupazione, stranieri)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     _timer()
 
-    global QUANDO
+    global QUANDO, GRAFICO_PROVA, SOTTOTEMA_PROVA, GRAFICO_RICHIESTO
     cal = carica_calendario()
+    if args.sottotema and not args.prova:
+        parser.error("--sottotema serve solo con --prova")
+    if args.sottotema and args.sottotema not in cal["sottotemi"]:
+        parser.error(f"sottotema sconosciuto. Quelli del calendario: {', '.join(sorted(cal['sottotemi']))}")
+    GRAFICO_PROVA, SOTTOTEMA_PROVA = args.prova, args.sottotema
+    GRAFICO_RICHIESTO = args.prova
     if args.settimana:
         inizio = date.fromisoformat(args.dal) if args.dal else prossimo_lunedi()
         creati = []
         log.info("ISTAT accetta poche richieste al minuto: la prima volta ci vuole tempo (anche decine di minuti "
                  "a giorno). Puoi interrompere con Ctrl+C e rilanciare: i giorni già pronti si saltano e ciò che "
                  "si è scoperto sui dataset resta in memoria, quindi i giri successivi sono molto più veloci.")
-        for i in range(7 * max(1, args.settimane)):
+        for i in range(args.giorni or 7 * max(1, args.settimane)):
             QUANDO = inizio + timedelta(days=i)
             if not args.rifai and gia_preparato(QUANDO):
                 log.info("──── %s ──── già preparato, salto (usa --rifai per rifarlo)", QUANDO.isoformat())

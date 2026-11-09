@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 
 from brand import theme
 from brand.theme import font_path
+from pipeline.mappa import cartina
 from config import ROOT
 
 W, H = 1080, 1350  # 4:5: il formato più alto che accetta Meta Business Suite
@@ -202,7 +203,7 @@ def grafico(
     return "grafico.html", dati
 
 
-PALETTE = ["#2A4D9B", "#111418", "#A9B3C2", "#5A6170", "#D3D8DF"]  # per le serie non evidenziate
+TONI_CIAMBELLA = (0.86, 0.56, 0.36, 0.22, 0.13, 0.08)  # opacità dell'inchiostro per le parti non evidenziate
 
 
 def _testo(v: float, decimali: int, unita: str) -> str:
@@ -211,17 +212,65 @@ def _testo(v: float, decimali: int, unita: str) -> str:
 
 def grafico_ciambella(etichette: list[str], quote: list[float], *, evidenzia: int, centro: str, occhiello: str,
                       titolo: str, fonte: str, nota: str = "", pagina: str = "") -> tuple[str, dict]:
-    """Come si divide un totale: quote in percentuale (sommano a circa 100), al massimo 6 parti."""
+    """Come si divide un totale: quote in percentuale (sommano a circa 100), al massimo 6 parti.
+    L'evidenziata è arancione; le altre sono l'inchiostro del tema a opacità decrescente, così il grafico
+    si legge allo stesso modo su fondo chiaro e scuro."""
     if not 2 <= len(quote) <= 6:
         raise ValueError("La ciambella vuole da 2 a 6 parti")
-    altri, inizio, spicchi = iter(PALETTE), 0.0, []
+    toni, inizio, spicchi = iter(TONI_CIAMBELLA), 0.0, []
     for i, (nome, q) in enumerate(zip(etichette, quote)):
-        colore = "#F2542D" if i == evidenzia else next(altri)
-        spicchi.append({"nome": nome, "quota": f"{fmt_it(q, 1)}%", "colore": colore, "evidenzia": i == evidenzia,
+        tono = 1.0 if i == evidenzia else next(toni)
+        spicchi.append({"nome": nome, "quota": f"{fmt_it(q, 1)}%", "tono": tono, "evidenzia": i == evidenzia,
                         "lunghezza": round(q, 3), "inizio": round(-inizio, 3)})
         inizio += q
     dati = dict(occhiello=occhiello, titolo=titolo, nota=nota, fonte=fonte, pagina=pagina, forma="ciambella",
                 spicchi=spicchi, centro=centro)
+    return "grafico.html", dati
+
+
+def grafico_mappa(regioni: dict[str, float], *, evidenzia: str, decimali: int, unita: str, occhiello: str,
+                  titolo: str, fonte: str, nota: str = "", pagina: str = "") -> tuple[str, dict]:
+    """Mappa dell'Italia, come le barre: la regione evidenziata è l'arancione pieno, le altre sfumano nel colore
+    dell'inchiostro (pct = quanto inchiostro, da 12 a 62), più intenso dove il valore è più alto.
+    regioni: nome ufficiale della regione → valore. Servono tutte e 20: con un buco la cartina direbbe il falso."""
+    cart = cartina()
+    mancanti = [n for n in cart["regioni"] if not _valid(regioni.get(n))]
+    if mancanti:
+        raise ValueError(f"cartina incompleta: mancano {', '.join(mancanti)}")
+    basso, alto = min(regioni.values()), max(regioni.values())
+    intensita = lambda v: 0.5 if alto == basso else (v - basso) / (alto - basso)  # noqa: E731
+    testo = lambda v: _testo(v, decimali, unita)  # noqa: E731
+    ordine = sorted(regioni, key=regioni.get, reverse=True)
+    elenco = [{"nome": n.split("/")[0], "testo": testo(regioni[n]), "pct": round(12 + 50 * intensita(regioni[n])),
+               "evidenzia": n == evidenzia, "d": cart["regioni"][n]} for n in ordine]
+    dati = dict(occhiello=occhiello, titolo=titolo, nota=nota, fonte=fonte, pagina=pagina, forma="mappa",
+                viewBox=" ".join(str(x) for x in cart["viewBox"]), regioni=elenco, in_testa=elenco[:3],
+                in_fondo=elenco[-3:][::-1], minimo=testo(basso), massimo=testo(alto))
+    return "grafico.html", dati
+
+
+def grafico_prima_dopo(etichette: list[str], prima: list[float], dopo: list[float], *, variazioni: list[str],
+                       periodo_prima: str, periodo_dopo: str, evidenzia: int, decimali: int, unita: str, occhiello: str,
+                       titolo: str, fonte: str, nota: str = "", pagina: str = "") -> tuple[str, dict]:
+    """Prima e dopo: per ogni area due barre che partono dallo stesso zero, quella del periodo iniziale (grigia)
+    e quella del finale, con i due numeri e la variazione. Si legge come tutte le barre, da sinistra a destra:
+    più lunga vuol dire più alta, e si vede subito chi sale e chi scende. Da 2 a 8 aree."""
+    n = len(etichette)
+    if not len(prima) == len(dopo) == len(variazioni) == n or not 2 <= n <= 8:
+        raise ValueError("Prima e dopo vuole da 2 a 8 aree, con i valori di entrambi i periodi e la variazione")
+    if not all(_valid(v) and v >= 0 for v in (*prima, *dopo)):
+        raise ValueError("Prima e dopo vuole valori non negativi in entrambi i periodi")
+    massimo = max(*prima, *dopo) or 1
+    larghezza = lambda v: round(v / massimo * 70, 2)  # noqa: E731  (70%: resta posto per il numero a fine barra)
+    testo = lambda v: _testo(v, decimali, unita)  # noqa: E731
+    gap = 28
+    righe = [{"etichetta": e, "w1": larghezza(p), "w2": larghezza(d), "testo_prima": testo(p), "testo_dopo": testo(d),
+              "variazione": v, "evidenzia": i == evidenzia}
+             for i, (e, p, d, v) in enumerate(zip(etichette, prima, dopo, variazioni))]
+    dati = dict(occhiello=occhiello, titolo=titolo, nota=nota, fonte=fonte, pagina=pagina, forma="prima_dopo",
+                righe=righe, anno_prima=periodo_prima, anno_dopo=periodo_dopo, gap_righe=gap,
+                altezza_gruppo=min(150, int((800 - gap * (n - 1)) / n)),
+                etichetta_px=30 if n <= 5 else 26, valore_px=34 if n <= 5 else 28)
     return "grafico.html", dati
 
 
@@ -315,13 +364,12 @@ def render(slides: list[tuple[str, dict]], nome: str, out_dir: Path = OUTPUT_DIR
 
 log = logging.getLogger(__name__)
 VIDEO_FPS, VIDEO_SECONDI = 30, 12  # intro 1 s · il grafico che cresce 6 s · la notizia 3 s · chiusura 2 s
-VIDEO_FORME = ("linea", "area", "colonne", "orizzontale")
+VIDEO_FORME = ("linea", "area", "colonne", "orizzontale", "mappa", "prima_dopo", "ciambella")
 
 
 def _video(browser, slides: list, destinazione: Path, common: dict, temporanea: Path) -> Path | None:
     """Video verticale (1080×1920, MP4) del grafico che si costruisce periodo dopo periodo, per reel e TikTok.
-    Usa gli stessi dati e testi della slide del grafico. None se il grafico non si anima (più linee, ciambella)
-    o se manca imageio-ffmpeg."""
+    Usa gli stessi dati e testi della slide del grafico. None se il grafico non si anima o se manca imageio-ffmpeg."""
     grafico = next((d for t, d in slides if t == "grafico.html"), None)
     numero = next((d for t, d in slides if t == "copertina.html"), None)
     if not grafico or not numero or grafico.get("forma") not in VIDEO_FORME:
@@ -339,7 +387,7 @@ def _video(browser, slides: list, destinazione: Path, common: dict, temporanea: 
         titolo=grafico["titolo"] if in_copertina else numero["titolo"],
         finale=numero["titolo"] if in_copertina else grafico["titolo"], fonte=grafico["fonte"],
         indice="Valori indice" in (grafico.get("nota") or "") + (numero.get("didascalia") or ""),
-        dati={"barre": grafico["barre"], "forma": grafico["forma"], "riferimento": grafico.get("riferimento")})
+        dati=grafico)
     pagina_html = temporanea / "video.html"
     pagina_html.write_text(html, encoding="utf-8")
     page = browser.new_page(viewport={"width": 1080, "height": 1920}, device_scale_factor=1)

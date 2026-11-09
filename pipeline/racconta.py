@@ -18,7 +18,8 @@ from typing import Callable
 
 import pandas as pd
 
-from pipeline.disegna import chiusura, copertina, fmt_it, grafico, grafico_ciambella
+from pipeline.disegna import chiusura, copertina, fmt_it, grafico, grafico_ciambella, grafico_mappa, grafico_prima_dopo
+from pipeline.mappa import regioni_mancanti, riconosci_regioni
 from pipeline.periodi import Periodo
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ class Storia:
     occhiello_grafico: str
     disegna: Callable[[dict, dict, str], tuple] = field(repr=False)  # (scelte, testi, fonte) -> slide
     extra: dict = field(default_factory=dict)
+    testi_per_grafico: dict = field(default_factory=dict)   # testi diversi per un grafico (es. «prima e dopo»)
+    scelte_per_grafico: dict = field(default_factory=dict)  # copertina, evidenziato e chiusura di quella storia
 
 
 # --- Formattazione ------------------------------------------------------------------------
@@ -323,7 +326,7 @@ def storia_serie(r: dict, df: pd.DataFrame, finestra: int) -> Storia:
 
 
 # --- Storia 2: confronto tra categorie nell'ultimo periodo -----------------------------------
-def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str]) -> Storia:
+def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: int = 10) -> Storia:
     # il periodo più recente con il maggior numero di categorie presenti
     conteggi = df.dropna(subset=["obs_value"]).groupby("time_period")["categoria"].nunique()
     periodo = Periodo.da_codice(conteggi[conteggi == conteggi.max()].index.max())
@@ -372,6 +375,57 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str]) -> Storia:
                               "copertina": f"{fmt_it(q, 1 if q < 10 else 0)}%"}
     grafici = ("barre", "ciambella") if quote and len(parti) <= 6 else ("barre",)
 
+    # La cartina vuole tutte e 20 le regioni, riconosciute dal nome: se ne manca una, niente mappa.
+    regioni = riconosci_regioni({c: nome(c) for c in ordine}) if len(ordine) >= 20 else None
+    if regioni:
+        grafici = ("mappa", *grafici)
+    elif len(ordine) >= 20:
+        log.warning("Mappa non possibile per %s: regioni non riconosciute dal nome: %s", r.get("id"),
+                    ", ".join(regioni_mancanti({c: nome(c) for c in ordine})) or "nessuna (nomi doppi?)")
+    # Com'è cambiata ogni area: serve lo stesso insieme di aree anche in un periodo precedente. Si racconta solo con
+    # poche aree (barre affiancate): con le venti regioni ci sono la mappa e le barre.
+    tasso = unita == "%" or unita.startswith("per 100 ")  # già percentuali: i cambiamenti si misurano in punti
+    prima, valori_prima, forte, testi_pd, scelte_pd = None, {}, None, {}, {}
+    precedenti = sorted(p for p, g in df.dropna(subset=["obs_value"]).groupby("time_period")
+                        if p < periodo.codice and set(ordine) <= set(g["categoria"]))
+    if 3 <= len(ordine) <= 8 and len(precedenti) >= 3:
+        prima = Periodo.da_codice(precedenti[-(finestra - 1)] if len(precedenti) >= finestra - 1 else precedenti[0])
+        pr = df[(df["time_period"] == prima.codice) & df["obs_value"].notna()]
+        valori_prima = dict(zip(pr["categoria"], pr["obs_value"]))
+        cambi = {c: _cambio(valori_prima[c], parti[c], tasso) for c in ordine}
+        if any(x is None for x in cambi.values()) or any(v < 0 for v in (*valori_prima.values(), *parti.values())):
+            prima = None  # una divisione per zero o valori negativi: niente barre affiancate
+        else:
+            forte = max(cambi, key=lambda c: abs(cambi[c]))  # il cambiamento più grande, in su o in giù
+            if not any(cambi[c] < 0 for c in ordine):
+                verso, lieve = "su", min(cambi, key=cambi.get)           # salgono tutte: la più lieve è la più bassa
+            elif not any(cambi[c] > 0 for c in ordine):
+                verso, lieve = "giu", max(cambi, key=cambi.get)          # scendono tutte: la più lieve è la meno negativa
+            else:                                                         # alcune salgono e altre scendono
+                verso, lieve = "misto", (min(cambi, key=cambi.get) if cambi[forte] > 0 else max(cambi, key=cambi.get))
+            if lieve == forte:
+                prima = None
+            else:
+                quando = f"{prima.da} {periodo.al}"
+                menu["CAMBIO_FORTE"] = _voce_cambio(f"variazione {quando}: {nome(forte)}, la più forte",
+                                                    valori_prima[forte], parti[forte], dec, tasso)
+                menu["CAMBIO_LIEVE"] = _voce_cambio(f"variazione {quando}: {nome(lieve)}, la più lieve o opposta",
+                                                    valori_prima[lieve], parti[lieve], dec, tasso)
+                da_a = f"da {fmt_it(valori_prima[forte], dec)} a {valore(parti[forte], dec, unita)}"
+                menu["VALORI_FORTE"] = {"descrizione": f"{nome(forte)}: valore {prima.nome} e {periodo.nome}",
+                                        "testo": da_a, "copertina": da_a}
+                forza = {"su": "la crescita più forte", "giu": "il calo più forte", "misto": "il cambiamento più forte"}[verso]
+                lieve_t = {"su": "la crescita più lieve", "giu": "il calo più lieve", "misto": "in controtendenza"}[verso]
+                var_f, var_l = menu["CAMBIO_FORTE"]["testo"], menu["CAMBIO_LIEVE"]["testo"]
+                testi_pd = _testi_base(
+                    {**r, "domanda": r["domanda"].rsplit(": ", 1)[0] + ": dove è cambiato di più?"},
+                    f"{_maiuscola(r.get('breve') or sogg)}, {quando}: {forza}, {nome(forte)} ({var_f}).",
+                    f"{_maiuscola(forza)}: {nome(forte)}",
+                    f"{nome(forte)}: {da_a} ({var_f}). {_maiuscola(lieve_t)}: {nome(lieve)}, {var_l}.",
+                    f"{nome(forte)}, {forza}.", f"{nome(lieve)}, {lieve_t}.")
+                scelte_pd = {"copertina": "CAMBIO_FORTE", "evidenzia": forte, "chiusura": ["CAMBIO_FORTE", "CAMBIO_LIEVE"]}
+                grafici = (*grafici, "prima_dopo")
+
     scelte = {"copertina": "MASSIMO", "evidenzia": cmax, "grafico": "barre",
               "chiusura": ["MASSIMO", "MINIMO"]}
     testi = _testi_base(r, f"{_maiuscola(sogg)}, {periodo.nome}. Prima in classifica: {nome(cmax)}.",
@@ -381,6 +435,20 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str]) -> Storia:
 
     def disegna(sc: dict, tx: dict, fonte: str):
         nome_g = nome
+        if sc["grafico"] == "mappa":
+            return grafico_mappa({regioni[c]: parti[c] for c in ordine},
+                                 evidenzia=regioni.get(sc["evidenzia"], regioni[cmax]), decimali=dec, unita=_corta(unita),
+                                 occhiello=occhiello + _nota_unita(unita), titolo=tx["titolo_grafico"],
+                                 nota=tx["nota_grafico"], fonte=fonte, pagina="2/3")
+        if sc["grafico"] == "prima_dopo":
+            evid = sc["evidenzia"] if sc["evidenzia"] in ordine else forte
+            variazioni = [_voce_cambio("", valori_prima[c], parti[c], dec, tasso)["testo"] for c in ordine]
+            return grafico_prima_dopo([nome_g(c) for c in ordine], [valori_prima[c] for c in ordine],
+                                      [parti[c] for c in ordine], variazioni=variazioni, periodo_prima=prima.nome,
+                                      periodo_dopo=periodo.nome, evidenzia=ordine.index(evid), decimali=dec,
+                                      unita=_corta(unita), occhiello=f"{r['occhiello']}, {prima.nome} → {periodo.nome}"
+                                      + _nota_unita(unita), titolo=tx["titolo_grafico"], nota=tx["nota_grafico"],
+                                      fonte=fonte, pagina="2/3")
         if sc["grafico"] == "ciambella":
             return grafico_ciambella([nome_g(c) for c in ordine], [quote[c] for c in ordine],
                                      evidenzia=ordine.index(sc["evidenzia"]), centro=menu["TOTALE"]["copertina"],
@@ -404,7 +472,9 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str]) -> Storia:
                        nota=tx["nota_grafico"], fonte=fonte, pagina="2/3")
 
     return Storia("confronto", menu, {c: nome(c) for c in ordine}, grafici, scelte, testi, occhiello, disegna,
-                  {"proiezione": False, "periodo": periodo.codice, "ultimo_valore": None})
+                  {"proiezione": False, "periodo": periodo.codice, "ultimo_valore": None},
+                  testi_per_grafico={"prima_dopo": testi_pd} if prima else {},
+                  scelte_per_grafico={"prima_dopo": scelte_pd} if prima else {})
 
 
 def _testi_base(r: dict, didascalia: str, titolo: str, nota: str, punto_1: str, punto_2: str) -> dict:
@@ -423,12 +493,15 @@ STILI = {
     "numero_chiaro":  ("numero", "chiara", "scura"),
     "grafico_scuro":  ("grafico", "scura", "chiara"),
 }
-GRAFICI_SU_SCURO = ("linea", "area", "colonne", "barre", "orizzontale")  # colori pensati per lo sfondo scuro
+GRAFICI_SU_SCURO = ("linea", "area", "colonne", "barre", "orizzontale", "mappa", "prima_dopo", "ciambella")  # leggibili su fondo scuro
+# Per i confronti, i grafici si alternano in quest'ordine: dopo uno, tocca al successivo tra quelli adatti ai dati
+ORDINE_CONFRONTI = ("mappa", "ciambella", "prima_dopo", "barre")
 
 
-def scegli_stile(precedenti: dict, ammessi: tuple, preferito: str) -> tuple[str, str]:
+def scegli_stile(precedenti: dict, ammessi: tuple, preferito: str, fisso: bool = False) -> tuple[str, str]:
     """(stile, grafico): lo stile dopo l'ultimo usato; se mette il grafico in copertina, un tipo di grafico
-    diverso dall'ultima copertina con grafico. Se i dati non lo permettono si passa allo stile successivo."""
+    diverso dall'ultima copertina con grafico. Se i dati non lo permettono si passa allo stile successivo.
+    fisso: il grafico lo ha stabilito la rotazione e non si cambia: se non è adatto a quello stile, si cambia stile."""
     nomi = list(STILI)
     dopo = (nomi.index(precedenti["stile"]) + 1) if precedenti.get("stile") in nomi else 0
     for stile in nomi[dopo:] + nomi[:dopo]:
@@ -438,6 +511,8 @@ def scegli_stile(precedenti: dict, ammessi: tuple, preferito: str) -> tuple[str,
         sfondo_grafico = sfondo_cop
         adatti = [g for g in ammessi if g != precedenti.get("grafico_copertina")
                   and (sfondo_grafico != "scura" or g in GRAFICI_SU_SCURO)]
+        if adatti and fisso and preferito not in adatti:
+            continue
         if adatti:
             return stile, preferito if preferito in adatti else adatti[0]
     return "numero_scuro", preferito
@@ -463,6 +538,13 @@ def _impagina(stile: str, numero: tuple, grafico: tuple, testi: dict) -> list:
     return [(t_gr, copertina_g), (t_num, seconda)]
 
 
+def _prossimo_grafico(ammessi: tuple[str, ...], ultimo: str | None) -> str:
+    """Il grafico che segue l'ultimo usato nell'ordine dei confronti, tra quelli adatti ai dati."""
+    inizio = ORDINE_CONFRONTI.index(ultimo) + 1 if ultimo in ORDINE_CONFRONTI else 0
+    ciclo = ORDINE_CONFRONTI[inizio:] + ORDINE_CONFRONTI[:inizio]
+    return next((g for g in ciclo if g in ammessi), ammessi[0])
+
+
 def costruisci_carosello(r: dict, df: pd.DataFrame, finestra: int, nomi: dict[str, str] | None = None,
                          imposto: dict | None = None, stili_precedenti: dict | None = None) -> tuple[list, str, dict]:
     """Restituisce (slide, didascalia Instagram, rapporto).
@@ -472,7 +554,7 @@ def costruisci_carosello(r: dict, df: pd.DataFrame, finestra: int, nomi: dict[st
     imposto: scelte e testi già decisi (es. corretti a mano in redazione): prevalgono su quelli a modello.
     """
     nomi = nomi or {}
-    st = storia_confronto(r, df, nomi) if r.get("tipo_storia") == "confronto" else storia_serie(r, df, finestra)
+    st = storia_confronto(r, df, nomi, finestra) if r.get("tipo_storia") == "confronto" else storia_serie(r, df, finestra)
 
     scelte, testi = dict(st.scelte), dict(st.testi)
     if r.get("grafico") in st.grafici:  # il grafico preferito (calendario o redazione), se adatto ai dati
@@ -483,17 +565,28 @@ def costruisci_carosello(r: dict, df: pd.DataFrame, finestra: int, nomi: dict[st
     if imposto:
         scelte.update(imposto.get("scelte") or {})
         testi.update(imposto.get("testi") or {})
-        origine = {g: "redazione" for g in GRUPPI}
+        if imposto.get("testi"):  # con soli grafico e stile imposti, i testi restano a modello
+            origine = {g: "redazione" for g in GRUPPI}
     if (breve := r.get("breve")) and not imposto:  # nomi ISTAT lunghi: per esteso solo sotto il numero di copertina
         for campo in ("punto_1", "punto_2", "nota_grafico"):
             testi[campo] = testi[campo].replace(_maiuscola(r["soggetto"]), _maiuscola(breve)).replace(r["soggetto"], breve)
+    if st.tipo == "confronto" and not imposto and r.get("grafico") not in st.grafici:
+        # nessuna preferenza: i grafici dei confronti si alternano, uno diverso dall'ultima volta
+        scelte["grafico"] = _prossimo_grafico(st.grafici, (stili_precedenti or {}).get("grafico_confronto"))
     if scelte["grafico"] not in st.grafici:  # es. colonne con valori negativi: si usa un grafico adatto ai dati
         scelte["grafico"] = st.grafici[0]
     if not scelte.get("stile") or scelte["stile"] not in STILI:  # i post già fatti tengono il loro stile
         if stili_precedenti is None:
             scelte["stile"] = "numero_scuro"
         else:
-            scelte["stile"], scelte["grafico"] = scegli_stile(stili_precedenti, st.grafici, scelte["grafico"])
+            scelte["stile"], scelte["grafico"] = scegli_stile(stili_precedenti, st.grafici, scelte["grafico"],
+                                                          fisso=bool(r.get("grafico_fisso")))
+    # La storia segue il grafico: «prima e dopo» ha un'altra copertina, un altro evidenziato e altri testi, perché
+    # racconta il cambiamento e non la classifica. Quello che ha imposto la redazione non si tocca.
+    if alternative := st.scelte_per_grafico.get(scelte["grafico"]):
+        scelte.update({k: v for k, v in alternative.items() if k not in ((imposto or {}).get("scelte") or {})})
+    if not (imposto or {}).get("testi") and (alternativi := st.testi_per_grafico.get(scelte["grafico"])):
+        testi.update(alternativi)
     rapporto.update(scelte=scelte, testi=testi, origine=origine, grafici_ammessi=list(st.grafici))
 
     fonte = f"Fonte: {r.get('fonte_testo', 'ISTAT')}"

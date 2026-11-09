@@ -2,8 +2,8 @@
 {#
   Dati attesi (le misure le calcola charts/render.py, il template le disegna e basta):
     occhiello, titolo, nota, fonte, pagina
-    forma        "orizzontale" (categorie, fino a 12), "colonne", "linea" o "area" (una serie nel tempo),
-                 "ciambella" (parti di un totale)
+    forma        "orizzontale" (categorie, fino a 21), "colonne", "linea" o "area" (una serie nel tempo),
+                 "ciambella" (parti di un totale), "mappa" (le 20 regioni colorate), "prima_dopo" (due periodi a confronto)
     barre        [{etichetta, testo, pct, evidenzia, mostra}]   pct = lunghezza in % della scala
     riferimento  {testo, pct} oppure None                linea tratteggiata
     altezza_barra, valore_px
@@ -14,8 +14,8 @@
 .slide.scura { --inchiostro: {{ c.NEBBIA }}; --nebbia: {{ c.INCHIOSTRO }}; --grigio-nota: #A9B3C2;
                background: {{ c.INCHIOSTRO }}; color: {{ c.NEBBIA }}; }
 /* Grafico in copertina: logo in alto e "Scorri" in basso, come le altre copertine */
-.riga-logo { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 40px; }
-.riga-logo .occhiello { color: var(--grigio-nota); }
+.riga-logo { display: flex; justify-content: space-between; align-items: flex-start; gap: 36px; margin-bottom: 40px; }
+.riga-logo .occhiello { color: var(--grigio-nota); text-align: right; max-width: 62%; }
 .copertina-g .testata .titolo { font-size: 78px; }
 .piede .scorri { font-weight: 500; white-space: nowrap; color: var(--inchiostro); }
 .occhiello { font-size: 22px; color: var(--grigio-nota); }
@@ -30,15 +30,16 @@
 .rif-testo { font-family: "IBM Plex Mono", monospace; font-weight: 500; font-size: 20px; white-space: nowrap; }
 
 /* Barre orizzontali */
-.oriz { display: flex; flex-direction: column; gap: 36px; }
-.oriz .riga { display: flex; align-items: center; gap: 28px; }
+/* Le righe si dividono lo spazio che c'è (con un massimo): con 20 regioni e il grafico in copertina non sbordano */
+.oriz { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 36px; }
+.oriz .riga { flex: 1 1 0; min-height: 0; display: flex; align-items: center; gap: 28px; }
 .oriz .etichetta { width: 230px; flex: none; font-weight: 600; font-size: 30px; line-height: 1.15;
                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oriz .traccia { flex: 1; position: relative; height: 100%; }
 .oriz .barra { position: absolute; left: 0; top: 0; bottom: 0; }
 .oriz .valore { position: absolute; top: 50%; transform: translateY(-50%); margin-left: 14px; }
 .oriz .linea { position: absolute; top: -18px; bottom: -18px; border-left: 3px dashed var(--inchiostro); z-index: 1; }
-.oriz .rif-riga { display: flex; gap: 28px; margin-bottom: -12px; }
+.oriz .rif-riga { flex: none; display: flex; gap: 28px; margin-bottom: -12px; }
 .oriz .rif-riga .traccia { height: 24px; }
 .oriz .rif-riga .rif-testo { position: absolute; transform: translateX(-50%); bottom: 0; }
 
@@ -75,7 +76,7 @@
 .pallino { width: 18px; height: 18px; border-radius: 50%; flex: none; }
 .voce b { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; }
 
-/* Ciambella */
+/* Ciambella: le parti sono l'inchiostro del tema a opacità decrescente, l'evidenziata è arancione */
 .ciambella-g { flex: 1; min-height: 0; display: flex; align-items: center; gap: 56px; }
 .ciambella { position: relative; width: 430px; height: 430px; flex: none; }
 .ciambella svg { width: 100%; height: 100%; }
@@ -87,6 +88,41 @@
 .legenda-c .quota { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-size: 34px; }
 .legenda-c .in-evidenza .quota { color: var(--arancio); }
 .legenda-c .in-evidenza { font-weight: 600; }
+
+/* Mappa dell'Italia: stessa tinta per tutte le regioni, più forte dove il valore è più alto */
+.mappa-g { flex: 1; min-height: 0; display: flex; align-items: center; gap: 44px; }
+.cartina { width: 58%; height: auto; flex: none; overflow: visible; }
+.cartina .reg { stroke: var(--nebbia); stroke-width: 3; stroke-linejoin: round; }
+.lato-m { flex: 1; display: flex; flex-direction: column; gap: 40px; min-width: 0; }
+.lato-m .mono { font-size: 20px; color: var(--grigio-nota); margin-bottom: 10px; }
+.riga-m { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; font-size: 28px; line-height: 1.2;
+          padding: 9px 0; border-bottom: 2px solid var(--grigio-barre); }
+.riga-m b { font-family: "Bricolage Grotesque", sans-serif; font-weight: 800; font-size: 32px; white-space: nowrap; }
+.in-testa .riga-m:first-of-type b { color: var(--arancio); }
+.in-testa .mono::before { content: ""; display: inline-block; width: 14px; height: 14px; border-radius: 3px; background: var(--arancio); margin-right: 10px; }
+.barra-scala { height: 16px; border-radius: 8px; background: linear-gradient(to right, color-mix(in srgb, var(--inchiostro) 12%, var(--nebbia)), color-mix(in srgb, var(--inchiostro) 62%, var(--nebbia))); }
+.estremi { display: flex; justify-content: space-between; margin-top: 10px; font-family: "IBM Plex Mono", monospace;
+           font-size: 20px; color: var(--grigio-nota); }
+
+/* Prima e dopo: per ogni area due barre dallo stesso zero (iniziale in grigio, finale in scuro), i due numeri e la variazione */
+.pd { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+.pd .leggenda-pd { flex: none; display: flex; align-items: center; gap: 36px; margin-bottom: 26px;
+                   font-family: "IBM Plex Mono", monospace; font-size: 24px; }
+.pd .leggenda-pd span { display: flex; align-items: center; gap: 12px; }
+.pd .leggenda-pd i { display: inline-block; width: 22px; height: 22px; border-radius: 4px; }
+.pd .leggenda-pd i.prima { background: var(--grigio-barre); }
+.pd .leggenda-pd i.dopo { background: var(--inchiostro); }
+.pd .leggenda-pd .var-t { margin-left: auto; }
+.pd .gruppo { flex: 1 1 0; min-height: 0; display: flex; align-items: center; gap: 22px; }
+.pd .etichetta { width: 190px; flex: none; font-weight: 600; line-height: 1.15; }
+.pd .barre-pd { flex: 1; align-self: stretch; display: flex; flex-direction: column; gap: 6px; padding: 3px 0; min-width: 0; }
+.pd .riga-b { flex: 1; min-height: 0; position: relative; }
+.pd .riga-b .barra { position: absolute; left: 0; top: 0; bottom: 0; }
+.pd .riga-b .valore { position: absolute; top: 50%; transform: translateY(-50%); margin-left: 12px; }
+.pd .scura-b { background: var(--inchiostro); }
+.pd .variazione { flex: none; width: 175px; text-align: right; font-family: "Bricolage Grotesque", sans-serif;
+                  font-weight: 800; letter-spacing: -.5px; white-space: nowrap; }
+.pd .gruppo.in-evidenza .variazione { color: var(--arancio); }
 {% endblock %}
 {% block body %}
 {% set in_copertina = copertina | default(false) %}
@@ -110,7 +146,7 @@
       </div>
       {% endif %}
       {% for b in barre %}
-      <div class="riga" style="height: {{ altezza_barra }}px">
+      <div class="riga" style="max-height: {{ altezza_barra }}px">
         <div class="etichetta" style="font-size: {{ etichetta_px }}px">{{ b.etichetta }}</div>
         <div class="traccia">
           <div class="barra {{ 'evidenza' if b.evidenzia else 'neutra' }}" style="width: {{ b.pct }}%"></div>
@@ -138,10 +174,36 @@
   {% elif forma == "ciambella" %}
     <div class="ciambella-g">
       <div class="ciambella">
-        <svg viewBox="0 0 42 42" aria-hidden="true">{% for sp in spicchi %}<circle cx="21" cy="21" r="15.915" fill="none" stroke="{{ sp.colore }}" stroke-width="{{ 7.5 if sp.evidenzia else 6 }}" pathLength="100" stroke-dasharray="{{ sp.lunghezza }} {{ 100 - sp.lunghezza }}" stroke-dashoffset="{{ sp.inizio + 25 }}"/>{% endfor %}</svg>
+        <svg viewBox="0 0 42 42" aria-hidden="true">{% for sp in spicchi %}{% set lung = [sp.lunghezza - 0.5, 0.1] | max %}<circle cx="21" cy="21" r="15.915" fill="none" style="stroke: {{ 'var(--arancio)' if sp.evidenzia else 'var(--inchiostro)' }}; stroke-opacity: {{ 1 if sp.evidenzia else sp.tono }}" stroke-width="{{ 8 if sp.evidenzia else 6.5 }}" pathLength="100" stroke-dasharray="{{ lung }} {{ 100 - lung }}" stroke-dashoffset="{{ sp.inizio + 25 }}"/>{% endfor %}</svg>
         <div class="centro-c"><div class="numero">{{ centro }}</div><div class="mono">totale</div></div>
       </div>
-      <div class="legenda-c">{% for sp in spicchi %}<div class="voce{{ ' in-evidenza' if sp.evidenzia }}"><span class="pallino" style="background: {{ sp.colore }}"></span><span>{{ sp.nome }}</span><span class="quota">{{ sp.quota }}</span></div>{% endfor %}</div>
+      <div class="legenda-c">{% for sp in spicchi %}<div class="voce{{ ' in-evidenza' if sp.evidenzia }}"><span class="pallino" style="background: {{ 'var(--arancio)' if sp.evidenzia else 'var(--inchiostro)' }}; opacity: {{ 1 if sp.evidenzia else sp.tono }}"></span><span>{{ sp.nome }}</span><span class="quota">{{ sp.quota }}</span></div>{% endfor %}</div>
+    </div>
+  {% elif forma == "mappa" %}
+    <div class="mappa-g">
+      <svg class="cartina" viewBox="{{ viewBox }}" aria-hidden="true">
+        {% for r in regioni if not r.evidenzia %}<path class="reg" d="{{ r.d }}" style="fill: color-mix(in srgb, var(--inchiostro) {{ r.pct }}%, var(--nebbia))"/>{% endfor %}
+        {% for r in regioni if r.evidenzia %}<path class="reg" d="{{ r.d }}" style="fill: var(--arancio)"/>{% endfor %}
+      </svg>
+      <div class="lato-m">
+        <div class="in-testa"><div class="mono">In testa</div>{% for r in in_testa %}<div class="riga-m"><span>{{ r.nome }}</span><b>{{ r.testo }}</b></div>{% endfor %}</div>
+        <div><div class="mono">In fondo</div>{% for r in in_fondo %}<div class="riga-m"><span>{{ r.nome }}</span><b>{{ r.testo }}</b></div>{% endfor %}</div>
+        <div><div class="barra-scala"></div><div class="estremi"><span>{{ minimo }}</span><span>{{ massimo }}</span></div></div>
+      </div>
+    </div>
+  {% elif forma == "prima_dopo" %}
+    <div class="pd" style="gap: {{ gap_righe }}px">
+      <div class="leggenda-pd"><span><i class="prima"></i>{{ anno_prima }}</span><span><i class="dopo"></i>{{ anno_dopo }}</span><span class="var-t">variazione</span></div>
+      {% for r in righe %}
+      <div class="gruppo{{ ' in-evidenza' if r.evidenzia }}" style="max-height: {{ altezza_gruppo }}px">
+        <div class="etichetta" style="font-size: {{ etichetta_px }}px">{{ r.etichetta }}</div>
+        <div class="barre-pd">
+          <div class="riga-b"><div class="barra neutra" style="width: {{ r.w1 }}%"></div><div class="valore" style="left: {{ r.w1 }}%; font-size: {{ valore_px }}px">{{ r.testo_prima }}</div></div>
+          <div class="riga-b"><div class="barra {{ 'evidenza' if r.evidenzia else 'scura-b' }}" style="width: {{ r.w2 }}%"></div><div class="valore" style="left: {{ r.w2 }}%; font-size: {{ valore_px }}px">{{ r.testo_dopo }}</div></div>
+        </div>
+        <div class="variazione" style="font-size: {{ valore_px }}px">{{ r.variazione }}</div>
+      </div>
+      {% endfor %}
     </div>
   {% else %}
     {% if riferimento %}
