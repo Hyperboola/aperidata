@@ -6,4 +6,5 @@ data/
 output/
 brand/fonts/
 storico.json
+scartati/
 *.log

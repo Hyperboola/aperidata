@@ -47,7 +47,9 @@ class Storia:
 
 # --- Formattazione ------------------------------------------------------------------------
 def _var(da: float, a: float) -> float | None:
-    return None if da == 0 else (a - da) / da * 100
+    """Variazione percentuale. Non esiste se si parte da zero o da un valore negativo, o se si finisce sotto zero:
+    dividendo per un negativo il segno si inverte (da −27,7 a −36,7 verrebbe «+32%», per un peggioramento)."""
+    return None if da <= 0 or a < 0 else (a - da) / da * 100
 
 
 def valore(v: float, decimali: int = 0, unita: str = "") -> str:
@@ -212,7 +214,9 @@ def storia_serie(r: dict, df: pd.DataFrame, finestra: int) -> Storia:
         "MINIMO": _voce(f"valore più basso del grafico, {amin.quando}", vmin, dec, unita),
         "MEDIA": _voce(f"media {a0.da} {a1.al}", media, dec, unita),
     }
-    tasso = unita == "%" or unita.startswith("per 100 ")  # già percentuali: i cambiamenti si misurano in punti
+    # Già percentuali, oppure un saldo senza unità che va sotto zero (es. un saldo di fiducia): i cambiamenti si misurano
+    # in punti. Con valori negativi e un'unità vera (persone, €) la percentuale non esiste e si raccontano i livelli.
+    tasso = unita == "%" or unita.startswith("per 100 ") or (vmin < 0 and not unita)
     ritmo = e_ritmo(r)    # valori che sono già variazioni: niente "variazioni delle variazioni"
 
     def aggiungi(codice: str, desc: str, da: float, a: float) -> None:
@@ -617,11 +621,33 @@ GRUPPI = {  # per ogni slide, i testi con la lunghezza massima in caratteri
 _NUMERO = re.compile(r"\d[\d.,]*")
 
 
+# Caratteri che non si vedono e che arrivano con un copia e incolla (da una chat, da un sito): spazi a larghezza zero,
+# segni di direzione, trattini «morbidi», BOM. Non si toglie U+200D, che tiene insieme le emoji composte.
+INVISIBILI = re.compile("[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff\u00ad]")
+FEED_CARATTERI = 125   # quanto della didascalia si legge nel feed prima di «altro»
+MAX_HASHTAG = 5        # Instagram, da dicembre 2025: al massimo 5 hashtag per post o Reel
+
+
 def pulisci(testo: str) -> str:
-    """Rete di sicurezza sullo stile: niente trattini lunghi, spazi in ordine."""
-    testo = re.sub(r"\s*[—–]\s*", ", ", testo)
+    """Rete di sicurezza sul testo che entra dalla redazione: via i caratteri invisibili, gli spazi strani e i
+    trattini lunghi (diventano una virgola). Gli intervalli come «18–34» e gli a capo restano."""
+    testo = INVISIBILI.sub("", testo).replace("\u00a0", " ").replace("\u202f", " ")
+    testo = re.sub(r"[ \t]*—[ \t]*|[ \t]+–[ \t]+", ", ", testo)
     testo = re.sub(r",\s*([.,;:!?])", r"\1", testo)
-    return re.sub(r"\s{2,}", " ", testo).strip()
+    testo = re.sub(r"[ \t]{2,}", " ", testo)
+    return "\n".join(riga.strip() for riga in testo.split("\n")).strip()
+
+
+def anteprima_feed(testo: str, n: int = FEED_CARATTERI) -> tuple[str, bool]:
+    """(la parte della didascalia che si legge nel feed, se il resto è nascosto dietro «altro»). Si taglia a fine parola."""
+    testo = " ".join(testo.split())
+    if len(testo) <= n:
+        return testo, False
+    return testo[:n].rsplit(" ", 1)[0], True
+
+
+def n_hashtag(testo: str) -> int:
+    return len(set(re.findall(r"#\w+", testo.lower())))
 
 
 def _normalizza(token: str) -> str:

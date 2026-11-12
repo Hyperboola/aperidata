@@ -30,7 +30,8 @@ import pandas as pd
 
 from pipeline.calendario import carica_calendario
 from pipeline.disegna import ALTRI, POST, REEL, VIDEO, cartella_giorno, giorni_in_output, giorno_di, render
-from pipeline.racconta import GRUPPI, STILI, costruisci_carosello, numeri
+from pipeline.racconta import (FEED_CARATTERI, GRUPPI, HASHTAG, MAX_HASHTAG, STILI, anteprima_feed, costruisci_carosello,
+                               n_hashtag, numeri, pulisci)
 from pipeline.run import STORICO, scarica
 from pipeline.scegli import _soggetto_unita, filtri_ricognizione, serie_fresche
 from sources.istat import Istat, slug_filtri
@@ -121,6 +122,9 @@ def problemi_di_pubblicazione(rap: dict) -> list[str]:
             problemi.append(f"{campo}: contiene codici ({', '.join(sigle)}). Sostituiscili con parole.")
     for avviso in numeri_sconosciuti(rap, testi):
         problemi.append(f"Numeri che non compaiono nei dati, {avviso}.")
+    tag = n_hashtag(f"{rap['testi'].get('post', '')} {HASHTAG}")
+    if tag > MAX_HASHTAG:
+        problemi.append(f"Instagram ammette al massimo {MAX_HASHTAG} hashtag per post: con quelli fissi ({HASHTAG}) ne hai {tag}.")
     return problemi
 
 
@@ -169,7 +173,7 @@ def rigenera(path: Path, testi_nuovi: dict, grafico: str | None = None, serie_nu
     vecchio = _leggi(path)
     s = {**vecchio["serie"], **{k: v.strip() for k, v in (serie_nuova or {}).items() if k in ETICHETTE_SERIE}}
     df, nomi = _dati_del_post(path, s)
-    testi = {**vecchio["testi"], **{k: v.strip() for k, v in testi_nuovi.items() if k in ETICHETTE}}
+    testi = {**vecchio["testi"], **{k: pulisci(v) for k, v in testi_nuovi.items() if k in ETICHETTE}}
     scelte = dict(vecchio["scelte"])
     if grafico and grafico in vecchio.get("grafici_ammessi", [grafico]):
         scelte["grafico"] = grafico
@@ -281,6 +285,8 @@ nav a.qui { background: #111418; color: white; } nav a .n { color: #5A6170; } na
 .slide.reel img { width: 24%; }
 .avviso { background: #FFF1EC; border-left: 4px solid #F2542D; padding: 10px 14px; margin: 8px 0; border-radius: 6px; }
 .suggerimento { background: #EEF1F4; border-left: 4px solid #A9B3C2; padding: 8px 14px; margin: 8px 0; border-radius: 6px; font-size: 14px; color: #3C4350; }
+.anteprima { background: #fff; border: 1px solid #C9D0D8; border-radius: 10px; padding: 10px 14px; margin: 8px 0 14px; font-size: 15px; }
+.anteprima p { margin: 6px 0 0; }
 .ok { background: #EAF6EE; border-left: 4px solid #2E8B57; padding: 10px 14px; margin: 8px 0; border-radius: 6px; }
 label { display: flex; align-items: baseline; gap: 10px; font-weight: 600; font-size: 14px; margin: 14px 0 4px; }
 label small { font-weight: 400; color: #5A6170; } small.troppo { color: #F2542D; font-weight: 600; }
@@ -298,6 +304,13 @@ document.querySelectorAll('textarea').forEach(t => {
   const c = document.querySelector('label[for="' + t.id + '"] small');
   const agg = () => { c.textContent = t.value.length + '/' + t.dataset.max; c.className = t.value.length > +t.dataset.max ? 'troppo' : ''; };
   t.addEventListener('input', agg); agg();
+});
+document.querySelectorAll('textarea[name=post]').forEach(t => {   // l'anteprima del feed segue il testo mentre scrivi
+  const p = document.getElementById(t.id.replace('-post', '-anteprima')).querySelector('p');
+  t.addEventListener('input', () => {
+    const s = t.value.replace(/\\s+/g, ' ').trim(), lungo = s.length > 125;
+    p.textContent = (lungo ? s.slice(0, 125).replace(/\\s+\\S*$/, '') : s) + (lungo ? ' … altro' : '');
+  });
 });
 """
 
@@ -364,6 +377,10 @@ def pagina(giorno: str, messaggi: dict[str, str], tutti: bool = False) -> str:
             f'<textarea id="{nome}-{c}" name="{c}" data-max="{LIMITI[c]}" rows="{6 if c == "post" else 2}">'
             f'{html.escape(rap["testi"].get(c, ""))}</textarea>'
             for c, e in ETICHETTE.items())
+        visibile, nascosto = anteprima_feed(rap["testi"].get("post", ""))
+        campi += (f'<div class="anteprima" id="{nome}-anteprima"><b>Nel feed si vede</b> '
+                  f'<small>(circa {FEED_CARATTERI} caratteri, poi «altro»)</small>'
+                  f'<p>{html.escape(visibile)}{" … altro" if nascosto else ""}</p></div>')
         ammessi = rap.get("grafici_ammessi") or [rap["scelte"]["grafico"]]
         grafico = "".join(f'<option value="{g}"{" selected" if g == rap["scelte"]["grafico"] else ""}>'
                           f'{NOMI_GRAFICI.get(g, g)}</option>' for g in ammessi)
