@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -43,26 +44,29 @@ class Istat:
         """Tutti i dataset SDMX: id, versione, nome e data dell'ultimo aggiornamento."""
         path = self.cartella / "dataset.parquet"
         return self._catalogo(path, lambda: _leggi_dataflow(
-            self.client.richiesta(f"{SDMX}/dataflow/IT1", XML).content), pd.read_parquet,
+            self.client.richiesta(f"{SDMX}/dataflow/IT1", XML, timeout=45, tentativi=1).content), pd.read_parquet,
             lambda df: df.to_parquet(path, index=False))
 
     def categorie(self) -> pd.DataFrame:
         """Albero delle categorie del sito ISTAT: una riga per ogni (dataset, categoria)."""
         path = self.cartella / "categorie_it.json"  # chiesto in italiano (il vecchio categorie.json era misto)
         testo = self._catalogo(path, lambda: self.client.richiesta(f"{SITO}/catalog", "application/json",
-                                                                   intestazioni={"UserLang": "it"}).text,
-                               lambda p: p.read_text(encoding="utf-8"),
-                               lambda t: path.write_text(t, encoding="utf-8"))
+                                                                   intestazioni={"UserLang": "it"}, timeout=45, tentativi=1).text,
+                               lambda p: _ripara(p.read_text(encoding="utf-8")),  # la copia in cache può avere "Ã"
+                               lambda t: path.write_text(_ripara(t), encoding="utf-8"))
         return _leggi_albero(json.loads(testo))
 
     def _catalogo(self, path: Path, scarica, leggi, salva, giorni: int = 7):
         if _fresco(path, giorni):
             return leggi(path)
+        if path.exists() and time.monotonic() - _CATALOGO_FALLITO.get(path.name, -1e9) < 30 * 60:
+            return leggi(path)  # l'aggiornamento è appena fallito: per mezz'ora si usa la copia, senza riprovare
         try:
             contenuto = scarica()
         except ErroreFonte as exc:
             if not path.exists():
                 raise
+            _CATALOGO_FALLITO[path.name] = time.monotonic()
             log.warning("%s non aggiornato (%s): uso la copia del %s", path.name, exc,
                         date.fromtimestamp(path.stat().st_mtime))
             return leggi(path)
@@ -297,3 +301,16 @@ def slug_filtri(filtri: dict) -> str:
 
 def _fresco(path: Path, giorni: int) -> bool:
     return path.exists() and (datetime.now(timezone.utc).timestamp() - path.stat().st_mtime) < giorni * 86400
+
+
+_CATALOGO_FALLITO: dict[str, float] = {}  # catalogo → quando è fallito l'ultimo aggiornamento (in questo lancio)
+
+
+def _ripara(testo: str) -> str:
+    """UTF-8 letto come Latin-1 ("povertÃ", "etÃ"): lo rimette a posto. Se il testo è già giusto non lo tocca."""
+    if "Ã" not in testo and "Â" not in testo:
+        return testo
+    try:
+        return testo.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return testo

@@ -194,6 +194,9 @@ PAROLE_GRUPPI = {"maschi": "uomini", "femmine": "donne"}  # come si dice sui soc
 PAROLE_TOTALE = ("total", "tutte", "tutti", "complesso", "mondo", "world", "indice generale")
 # Dimensioni che descrivono COSA si misura (indicatore, unità, base): il codice scelto lì è già nel soggetto.
 # In tutte le altre, se non si sceglie il totale, la serie è solo una parte e il soggetto deve dirlo.
+# versione destagionalizzata (quella dei comunicati ISTAT) e misure «per abitante» (confrontabili tra aree)
+DESTAGIONALIZZATO = re.compile(r"(?<!non )(?<!non-)destagionalizzat|corrett\w+ per (gli )?effetti (di )?calendario e stagional", re.I)
+PER_ABITANTE = re.compile(r"per (100|1\.?000|10\.?000|100\.?000) (abitanti|residenti|persone|famiglie)|pro capite|per abitante", re.I)
 DESCRITTIVE = ("FREQ", "DATA_TYPE", "INDICATOR", "MEASURE", "TIPO_DATO", "UNIT", "BASE", "TIPO_IND",
                "EDITION", "VINTAGE", "RELEASE")  # le ultime: la data di pubblicazione dei dati, non cosa misurano
 # Nomi da mostrare in alto nelle slide, sottotema per sottotema
@@ -201,7 +204,7 @@ NOMI_SOTTOTEMI = {
     "prezzi": "Prezzi", "stipendi_redditi": "Stipendi e redditi", "risparmio_debiti": "Risparmi e debiti",
     "consumi_famiglie": "Consumi", "poverta_disuguaglianze": "Povertà", "occupazione": "Lavoro",
     "giovani_lavoro": "Giovani e lavoro", "contratti_orari": "Contratti", "imprese": "Imprese",
-    "industria": "Industria", "export": "Export", "nascite": "Nascite", "invecchiamento": "Popolazione",
+    "industria": "Industria", "export": "Commercio estero", "nascite": "Nascite", "invecchiamento": "Popolazione",
     "famiglie_matrimoni": "Famiglie", "migrazioni": "Migrazioni", "istruzione": "Scuola e università",
     "stranieri": "Stranieri in Italia", "casa_affitti": "Casa", "trasporti_mobilita": "Trasporti",
     "sicurezza_stradale": "Strade", "rifiuti": "Ambiente", "energia": "Energia", "aria_clima": "Ambiente",
@@ -390,6 +393,7 @@ def scegli(sottotema: str, frequenza: str, cal: dict, esclusi: set[str],
         return {
             "id": f"{flow}|{slug_filtri(filtri)}", "sottotema": sottotema, "frequenza": frequenza, "flow": flow,
             "filtri": filtri, "tipo_storia": "confronto" if variabile else "serie", "variabile": variabile,
+            "avvisi": nomi_scelti.get("avvisi", []),
             "grafico": pref.get("grafico"), "grafico_fisso": bool(pref.get("grafico_fisso")), "nomi": {}, "altri": [],
             "occhiello": f"{NOMI_SOTTOTEMI.get(sottotema, _taglia(categoria, 24))} · {luogo}",
             "soggetto": soggetto, "unita": unita, "decimali": None,
@@ -436,7 +440,7 @@ def scegli_codici(fresche, codici, frequenza: str, titolo: str, pref: dict, forz
     forza: {dimensione: codice} da usare al posto della scelta abituale (per le altre serie di un dataset)."""
     nomi = {(d.lower(), c): n for d, c, n in codici[["dimension", "code", "name"]].itertuples(index=False)}
     dims = [c for c in fresche.columns if c != "time_period"]
-    righe, filtri, utili = fresche, {}, {}
+    righe, filtri, utili = fresche, {}, {"avvisi": []}
     if "freq" in dims:
         righe = righe[righe["freq"] == FREQ_CODICE[frequenza]]
     territorio = next((d for d in dims if any(k in d.upper() for k in ("REF_AREA", "TERR", "AREA"))), None)
@@ -456,8 +460,11 @@ def scegli_codici(fresche, codici, frequenza: str, titolo: str, pref: dict, forz
                   if (c.upper() in TOTALI and (e_territorio or c.upper() not in ("IT", "ITALIA")))
                   or any(p in nomi.get((d, c), "").lower() for p in PAROLE_TOTALE)
                   or (e_territorio and nomi.get((d, c), "").lower() == "italia")]
+        stagionale = False
         if forza and forza.get(d) in presenti:
             scelto = forza[d]
+        elif (desta := [c for c in presenti if DESTAGIONALIZZATO.search(str(nomi.get((d, c), "")))]):
+            scelto, stagionale = desta[0], True  # i comunicati ISTAT usano i dati destagionalizzati: i numeri devono coincidere
         elif totali:
             scelto = totali[0]
         else:  # es. l'indicatore: quello il cui nome somiglia di più al titolo del dataset
@@ -465,8 +472,13 @@ def scegli_codici(fresche, codici, frequenza: str, titolo: str, pref: dict, forz
             ok = [c for c in presenti if not RESIDUALE.search(str(nomi.get((d, c), "")))]
             if not ok:
                 return None  # ci sono solo voci residuali: questa serie non rappresenta niente, si cerca un altro dataset
+            if variabile:  # confronto tra aree: meglio una misura per abitante che i valori assoluti
+                ok = [c for c in ok if PER_ABITANTE.search(str(nomi.get((d, c), "")))] or ok
             scelto = max(ok, key=somiglianza)
-        if scelto not in totali and not e_territorio and len(presenti) > 1 and not any(k in d.upper() for k in DESCRITTIVE):
+        if (not totali and not stagionale and not e_territorio and len(presenti) > 1 and not (forza and d in forza)
+                and not any(k in d.upper() for k in DESCRITTIVE)):
+            utili["avvisi"].append(f"{d.lower()}: nessuna voce «totale», scelta «{nomi.get((d, scelto), scelto)}»")
+        if scelto not in totali and not stagionale and not e_territorio and len(presenti) > 1 and not any(k in d.upper() for k in DESCRITTIVE):
             # una sola voce tra tante (es. un prodotto del paniere, le donne): va detto nel soggetto
             utili.setdefault("parte", []).append(pulisci_soggetto(nomi.get((d, scelto), scelto)))
         righe = righe[righe[d] == scelto]

@@ -59,6 +59,7 @@ class Client:
                 errore = exc
             else:
                 if resp.status_code == 200:
+                    resp.encoding = "utf-8"  # ISTAT non dichiara il charset: senza questo "povertà" diventa "povertÃ"
                     return resp
                 if resp.status_code == 204 or (resp.status_code == 404 and ("NoRecordsFound" in resp.text
                                                                              or "/rest/data/" in url)):

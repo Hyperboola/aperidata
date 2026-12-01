@@ -186,6 +186,48 @@ def scarica(s: dict, cal: dict, forza: bool = False):
     return df, nomi
 
 
+INDICATORE_RIPETUTO_GIORNI = 56  # lo stesso indicatore, per lo stesso periodo, non esce di nuovo prima di 8 settimane
+
+
+def _indicatore(domanda: str) -> str:
+    """«Tasso di inattività: classe di età (donne)» → «tassodiinattivita». Solo il nome dell'indicatore, senza
+    domanda finale, specificazioni dopo «:» o «,» e parti tra parentesi, in lettere minuscole: lo stesso indicatore
+    in due dataset diversi (per regione, per classe di età...) dà la stessa chiave."""
+    soggetto = re.split(r"\s*(?::|,|\()", domanda, maxsplit=1)[0]
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKD", soggetto).encode("ascii", "ignore").decode().lower())
+
+
+_NON_PRINCIPALI = ("FREQ", "DATA_TYPE", "TIPO_DATO", "MEASURE", "INDICATOR", "UNIT", "OBS", "REF_AREA", "TERR", "AREA")
+_VOCI_TOTALE = {"9", "99", "T", "TOT", "TOTAL", "ALL", "WORLD", "IT"}
+
+
+def _dimensioni_principali(filtri: dict | None) -> set[str]:
+    """I valori scelti per le dimensioni che non sono territorio, frequenza o misura (sesso, età, cittadinanza...),
+    senza le voci «totale»: servono a capire se due serie parlano della stessa popolazione."""
+    return {str(v).upper() for k, v in (filtri or {}).items()
+            if isinstance(v, str) and not any(p in k.upper() for p in _NON_PRINCIPALI) and v.upper() not in _VOCI_TOTALE}
+
+
+def gia_uscito(rapporto: dict, periodo: str, storico: list[dict], filtri: dict | None = None) -> dict | None:
+    """La voce di storico dello stesso indicatore, stesso periodo, uscito da meno di 8 settimane (anche da un
+    altro dataset o con un altro livello territoriale: regioni, ripartizioni...), se c'è. Due serie con lo stesso
+    nome ma popolazioni diverse (uomini e donne, o uomini e totale) non sono lo stesso post: le dimensioni
+    principali scelte devono essere le stesse (le voci «totale» non contano, così un dataset con una dimensione in
+    più sul totale resta confrontabile)."""
+    chiave = _indicatore(rapporto["testi"]["domanda"])
+    mie = _dimensioni_principali(filtri)
+    for v in storico:
+        if str(v.get("periodo")) != str(periodo) or abs((QUANDO - date.fromisoformat(v["data"])).days) >= INDICATORE_RIPETUTO_GIORNI:
+            continue
+        if _indicatore(v.get("domanda", "")) != chiave:
+            continue
+        loro = _dimensioni_principali(v.get("filtri"))
+        if mie != loro:
+            continue
+        return v
+    return None
+
+
 def esegui(s: dict, cal: dict, storico: list[dict] | None = None) -> tuple[list[Path], dict]:
     """Scarica la serie, costruisce il carosello e scrive i file. Restituisce (file creati, voce di storico)."""
     df, nomi = scarica(s, cal)
@@ -195,6 +237,9 @@ def esegui(s: dict, cal: dict, storico: list[dict] | None = None) -> tuple[list[
 
     slides, testo_ig, rapporto = costruisci_carosello(s, df, cal["finestra"][s["frequenza"]], nomi=nomi,
                                                       stili_precedenti=stili_precedenti(storico or [], QUANDO.isoformat()))
+    if storico is not None and (prec := gia_uscito(rapporto, df["time_period"].max(), storico, s["filtri"])):
+        raise NonPubblicabile(f"stesso indicatore e stesso periodo già usciti il {prec['data']} "
+                              f"({prec['flow']}): non si ripete")
     if GRAFICO_RICHIESTO and rapporto["scelte"]["grafico"] != GRAFICO_RICHIESTO:  # prima di disegnare: non si spreca un minuto
         raise GraficoNonAdatto(f"con questi dati non si può fare «{GRAFICO_RICHIESTO}» "
                                f"(grafici adatti: {', '.join(rapporto['grafici_ammessi'])})")
@@ -221,6 +266,7 @@ def esegui(s: dict, cal: dict, storico: list[dict] | None = None) -> tuple[list[
             "grafico": scelte["grafico"], "stile": scelte.get("stile"), "periodo": df["time_period"].max(),
             "ultimo_valore": rapporto.get("ultimo_valore"), "copertina": scelte["copertina"],
             "numero": rapporto["menu"][scelte["copertina"]]["copertina"],
+            "totale": rapporto["menu"].get("TOTALE", {}).get("copertina"),
             "domanda": rapporto["testi"]["domanda"], "titolo": rapporto["testi"]["titolo_grafico"],
             "da_controllare": rapporto.get("da_controllare") or [], "rotazione": GRAFICO_DEL_GIORNO}
     if voce["da_controllare"]:

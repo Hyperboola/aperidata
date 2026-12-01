@@ -344,6 +344,17 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
     dec, unita, sogg = r.get("decimali", 0), r.get("unita", ""), r["soggetto"]
     nome = lambda c: nomi.get(c, c)  # noqa: E731
     cmax, cmin = ordine[0], ordine[-1]
+    # pari merito: se più aree hanno lo stesso valore in testa o in fondo, non se ne nomina una sola
+    pari_max = [c for c in ordine if parti[c] == parti[cmax]]
+    pari_min = [c for c in ordine if parti[c] == parti[cmin]]
+    if len(pari_max) == len(ordine):
+        raise ValueError("tutte le categorie hanno lo stesso valore: non c'è una classifica")
+    if parti[cmin] == 0 and len(pari_min) * 2 >= len(ordine):
+        raise ValueError("serie quasi tutta a zero: non regge una classifica")
+
+    def _nomi(cs):
+        n = [nome(c) for c in cs]
+        return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " e " + n[-1]
     # controllo di coerenza: se c'è il totale, le parti devono "contenerlo". Un tasso nazionale sta tra il
     # minimo e il massimo delle aree; un conteggio è la loro somma. Se no manca qualcuno (es. il Mezzogiorno)
     # e la classifica direbbe il falso.
@@ -372,7 +383,9 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
     for c in ordine:
         menu[f"CAT_{c}"] = _voce(f"{sogg}, solo {nome(c)}, {periodo.nome}", parti[c], dec, unita)
     # le parti sommano al totale? allora si possono esprimere come quote (e disegnare a ciambella)
-    somma_ok = totale_cod and valori[totale_cod] > 0 and abs(sum(parti.values()) / valori[totale_cod] - 1) < 0.03
+    # (con meno di 3 aree sopra zero la ciambella non dice niente: es. «Isole 100%», 0% per tutte le altre)
+    somma_ok = (totale_cod and valori[totale_cod] > 0 and abs(sum(parti.values()) / valori[totale_cod] - 1) < 0.03
+                and sum(1 for v in parti.values() if v > 0) >= 3)
     quote = {c: parti[c] / valori[totale_cod] * 100 for c in ordine} if somma_ok else {}
     for c, q in quote.items():
         menu[f"QUOTA_{c}"] = {"descrizione": f"quota di {nome(c)} sul totale", "testo": f"{fmt_it(q, 1)}%",
@@ -406,7 +419,18 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
             elif not any(cambi[c] > 0 for c in ordine):
                 verso, lieve = "giu", max(cambi, key=cambi.get)          # scendono tutte: la più lieve è la meno negativa
             else:                                                         # alcune salgono e altre scendono
-                verso, lieve = "misto", (min(cambi, key=cambi.get) if cambi[forte] > 0 else max(cambi, key=cambi.get))
+                # la tendenza è quella della maggioranza delle aree (a parità, quella del cambiamento più grande);
+                # «controtendenza» è la più forte tra le aree che vanno nel verso opposto, mai una della tendenza
+                su = [c for c in ordine if cambi[c] > 0]
+                giu = [c for c in ordine if cambi[c] < 0]
+                if len(su) == len(giu):
+                    su_prevale = cambi[forte] > 0
+                else:
+                    su_prevale = len(su) > len(giu)
+                maggioranza, minoranza = (su, giu) if su_prevale else (giu, su)
+                forte = max(maggioranza, key=lambda c: abs(cambi[c]))
+                lieve = max(minoranza, key=lambda c: abs(cambi[c]))
+                verso = "misto_su" if su_prevale else "misto_giu"
             if lieve == forte:
                 prima = None
             else:
@@ -418,8 +442,8 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
                 da_a = f"da {fmt_it(valori_prima[forte], dec)} a {valore(parti[forte], dec, unita)}"
                 menu["VALORI_FORTE"] = {"descrizione": f"{nome(forte)}: valore {prima.nome} e {periodo.nome}",
                                         "testo": da_a, "copertina": da_a}
-                forza = {"su": "la crescita più forte", "giu": "il calo più forte", "misto": "il cambiamento più forte"}[verso]
-                lieve_t = {"su": "la crescita più lieve", "giu": "il calo più lieve", "misto": "in controtendenza"}[verso]
+                forza = {"su": "la crescita più forte", "giu": "il calo più forte", "misto_su": "la crescita più forte", "misto_giu": "il calo più forte"}[verso]
+                lieve_t = {"su": "la crescita più lieve", "giu": "il calo più lieve", "misto_su": "in controtendenza", "misto_giu": "in controtendenza"}[verso]
                 var_f, var_l = menu["CAMBIO_FORTE"]["testo"], menu["CAMBIO_LIEVE"]["testo"]
                 testi_pd = _testi_base(
                     {**r, "domanda": r["domanda"].rsplit(": ", 1)[0] + ": dove è cambiato di più?"},
@@ -432,9 +456,12 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
 
     scelte = {"copertina": "MASSIMO", "evidenzia": cmax, "grafico": "barre",
               "chiusura": ["MASSIMO", "MINIMO"]}
-    testi = _testi_base(r, f"{_maiuscola(sogg)}, {periodo.nome}. Prima in classifica: {nome(cmax)}.",
-                        f"In testa: {nome(cmax)}", f"In fondo alla classifica: {nome(cmin)}.",
-                        f"{nome(cmax)}, prima in classifica.", f"{nome(cmin)}, ultima in classifica.")
+    pm = " (pari merito)" if len(pari_max) > 1 else ""
+    pf = " (pari merito)" if len(pari_min) > 1 else ""
+    testi = _testi_base(r, f"{_maiuscola(sogg)}, {periodo.nome}. Prima in classifica: {_nomi(pari_max)}{pm}.",
+                        f"In testa: {_nomi(pari_max)}", f"In fondo alla classifica: {_nomi(pari_min)}{pf}.",
+                        f"{_nomi(pari_max)}, {'prime' if pm else 'prima'} in classifica.",
+                        f"{_nomi(pari_min)}, {'ultime' if pf else 'ultima'} in classifica.")
     occhiello = f"{r['occhiello']}, {periodo.nome}"
 
     def disegna(sc: dict, tx: dict, fonte: str):
@@ -475,8 +502,21 @@ def storia_confronto(r: dict, df: pd.DataFrame, nomi: dict[str, str], finestra: 
                        titolo=tx["titolo_grafico"],
                        nota=tx["nota_grafico"], fonte=fonte, pagina="2/3")
 
+    extra = {"proiezione": False, "periodo": periodo.codice, "ultimo_valore": None}
+    relativo = ("indice", "tasso", "rapporto", "quota", "media", "percentual", "incidenza", "per 100", "per 1.000",
+                "per 10.000", "per abitante", "pro capite", "età")
+    if (not tasso and len(parti) > 2 and not any(p in f"{sogg} {unita}".lower() for p in relativo)
+            and r.get("variabile")):
+        extra["da_controllare"] = ["valori assoluti: il confronto tra aree è influenzato dalla popolazione"]
+    if prima and not tasso and sum(valori_prima[c] for c in ordine) > 0:
+        base = sum(valori_prima[c] for c in ordine)  # solo le aree confrontate: il totale Italia non entra
+        piccole = [c for c in (forte, lieve) if valori_prima[c] / base < 0.05]
+        if piccole:
+            extra["da_controllare"] = extra.get("da_controllare", []) + [f"variazione su base molto piccola: {', '.join(nome(c) for c in piccole)} "
+                                       f"({fmt_it(valori_prima[piccole[0]], dec)} nel {prima.nome}). "
+                                       "Una percentuale alta può valere poche unità."]
     return Storia("confronto", menu, {c: nome(c) for c in ordine}, grafici, scelte, testi, occhiello, disegna,
-                  {"proiezione": False, "periodo": periodo.codice, "ultimo_valore": None},
+                  extra,
                   testi_per_grafico={"prima_dopo": testi_pd} if prima else {},
                   scelte_per_grafico={"prima_dopo": scelte_pd} if prima else {})
 
@@ -565,7 +605,7 @@ def costruisci_carosello(r: dict, df: pd.DataFrame, finestra: int, nomi: dict[st
         scelte["grafico"] = r["grafico"]
     origine = {g: "modello" for g in GRUPPI}
     rapporto = {"tipo_storia": st.tipo, "menu": st.menu, **st.extra}
-    rapporto["da_controllare"] = list(st.extra.get("da_controllare", []))
+    rapporto["da_controllare"] = list(st.extra.get("da_controllare", [])) + list(r.get("avvisi") or [])
     if imposto:
         scelte.update(imposto.get("scelte") or {})
         testi.update(imposto.get("testi") or {})
