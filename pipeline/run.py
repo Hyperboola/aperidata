@@ -386,7 +386,8 @@ def _pubblica(s: dict, cal: dict, storico: list[dict], creati: list, pubblicati:
         return False
     except Exception as exc:  # fonte giù, filtri sbagliati...: si prova la prossima
         log.warning("%s/%s: %s non riuscita: %s", s["sottotema"], s["frequenza"], s["id"], exc)
-        if not isinstance(exc, FonteNonDisponibile):  # se è ISTAT a essere giù, il dataset non c'entra
+        # se è ISTAT a essere giù, o è la slide a non starci (impaginazione), il dataset non c'entra
+        if not isinstance(exc, FonteNonDisponibile) and "non sta nei bordi" not in str(exc):
             segna_scartato(s["flow"])  # altrimenti lo si riscaricherebbe e fallirebbe uguale ad ogni lancio
         return False
     _registra(voce)
